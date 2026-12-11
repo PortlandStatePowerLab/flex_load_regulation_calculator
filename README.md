@@ -1,38 +1,68 @@
-# Project Title
+# Flex Load Regulation Calculator
 
-A brief, one-to-two sentence description of what this project does and why it exists.
+An Excel calculator that estimates how much frequency regulation residential devices can provide and how closely they can follow a changing grid signal. The calculator uses [OCHRE](https://github.com/NREL/OCHRE) to simulate devices in Portland-area homes.
+
+- **Loads** include heat pump water heaters (HPWH), electric resistance water heaters (ERWH), HVAC, EV chargers, clothes dryers, and home batteries. Each run tests one load type.
+- **Regulation directions** include INC only, DEC only, or both, subject to the selected load type. The workbook offers INC only for clothes dryers and EV chargers.
+- **Regulation signals** include sine waves with user-selected periods and recorded Area Control Error (ACE) from a CSV or Excel file.
+
+## Requirements
+
+- Windows with desktop Microsoft Excel and permission to run the workbook's VBA macros.
+- [Python 3.12.10](https://www.python.org/downloads/release/python-31210/) (64-bit Windows installer). The launcher checks for this exact version.
+- Internet access for the first run, when the calculator creates a local Python environment and installs its packages.
+
+## Quick start
+
+1. Clone this repository or choose **Code → Download ZIP** on GitHub and extract the ZIP. Keep the workbook, `Code`, and `All Portland Input Files` together in the extracted folder.
+2. Open [ExcelRegulationCalculator-121126.xlsm](ExcelRegulationCalculator-121126.xlsm) in desktop Excel and enable macros if prompted.
+3. On **Calculator**, select a **Type of Flex Load**. Use **Import Flex Load** to load a matching file from [Example Regulation XMLs](Example%20Regulation%20XMLs/), or enter the device values in the workbook. Fill in each input that has a variable name beside it.
+4. Set the regulation direction, season, weekday or weekend, start time, and duration in hours.
+5. Click **Run OCHRE**. Choose a signal as described below, then select an existing folder for the results. The first run creates `.venv` and installs the packages in `requirements.txt`. The monitor shows setup and simulation progress.
+
+## Choosing a regulation signal
+
+**Sine waves.** Before starting the run, enter at least one regulation period on the **Calculator** sheet. The period is the time for one full cycle in minutes. You can enter up to three periods and leave unused entries blank or set them to zero. Choose **No** when asked whether to use recorded ACE.
+
+**Recorded ACE.** Choose **Yes** and select a `.csv`, `.xlsx`, or `.xlsm` file with date-and-time and numeric ACE columns. Use headers such as `Timestamp` and `ACE`. Enter the starting date and time as it appears in the file, or leave the prompt blank to start at the earliest timestamp. Make sure the file covers the full requested duration. Python aligns the data with the simulation time steps. If any ACE value falls outside −1 to +1, the calculator treats the data as MW and normalizes the selected segment by its peak absolute ACE. Otherwise it treats the values as already normalized.
+
+## Understanding the results
+
+The **Calculator** sheet shows estimated DEC and INC capacities in **kW per device**, a performance score, and a plot comparing the requested signal with the simulated response. The performance score combines delay, correlation, and precision. **Both** allows the simulated fleet to use different capacities in each direction.
+
+The calculator writes time series, summaries, and plots to a run folder inside the results folder you selected. The workbook displays the run folder path when results are available.
+
+## Repository contents
+
+| Path | Contents |
+|---|---|
+| [ExcelRegulationCalculator-121126.xlsm](ExcelRegulationCalculator-121126.xlsm) | Excel inputs, VBA controls, calculations, and results |
+| [Code/main_10home.py](Code/main_10home.py) | Ten-home launcher for a small simulation run |
+| [Code/main.py](Code/main.py) | Excel inputs and results, signal selection, and simulation launch |
+| [Code/F1_Main.py](Code/F1_Main.py) | Baseline and regulation workflow, ACE input, and signal tests |
+| [Code/Setup/](Code/Setup/) | Python environment setup and progress monitor |
+| [Example Regulation XMLs/](Example%20Regulation%20XMLs/) | Device files you can import into Excel |
+| [All Portland Input Files/](All%20Portland%20Input%20Files/) | Portland-area building inputs and schedules |
+| [requirements.txt](requirements.txt) | Python dependencies, including OCHRE and xlwings |
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| Excel blocks the macros | Close Excel. If you trust the download, right-click the extracted workbook, open **Properties**, and select **Unblock** if Windows offers it. On a managed PC, follow your organization's macro policy. |
+| Python is missing or the version check fails | Install Python 3.12.10 and verify that `py -3.12 --version` reports `Python 3.12.10`. |
+| Package installation fails | Check your internet connection and rerun the calculator. The monitor output can help identify the dependency that failed. |
+| A sine period gives unexpected results | Confirm that you entered the period in minutes and that it is longer than twice the simulation reporting interval. |
+| Recorded ACE fails to load | Check the headers, full dates and times, numeric values, and coverage for the requested duration. Remove duplicate timestamps in the selected interval. |
+
+## Where to start as a contributor
+
+For Excel input and output changes, start with the **Calculator** and **Python Values** sheets and the Excel read and write functions in [Code/main.py](Code/main.py). For simulation changes, start with [Code/F1_Main.py](Code/F1_Main.py), then see [Code/B1_Baseline.py](Code/B1_Baseline.py) for the baseline, [Code/B2_Regulation.py](Code/B2_Regulation.py) for device control, and [Code/C4_Performance_Score.py](Code/C4_Performance_Score.py) for scoring. Use the ten-home launcher for a smaller check of the workflow.
+
+## Acknowledgements
+
+Alex Wardwell developed the regulation calculator as part of the Portland State University Power Engineering Lab's flexible load project, funded by the Northwest Energy Efficiency Alliance (NEEA). The calculator uses OCHRE, developed at the National Renewable Energy Laboratory (NREL).
 
 ## Contributors
-List of collaborators who helped you in this project
-
-## Short Description
-
-* **Feature 1** - Short description of key capability.
-
-## Tech Stack
-
-* **Language:** TypeScript / Python / Go
-
-## Repository Contents
-
-List of folders in your repository with a short description of the contents of each folder
-
-## Getting Started
-
-Follow these steps to set up the project locally.
-
-### Prerequisites
-
-List any software, tools, or global packages needed:
-* Node.js (v18+) or Python (3.11+)
-* Docker / Docker Compose
-* Package manager (npm / yarn / pnpm)
-
-### Installation
-
-1. **Clone the repository:**
-   ```bash
-   git clone
-   ```
-
-### If I want to work on this project, where should I start from?
+- Othman Murad - [flex_load_reserve_calculator](https://github.com/PortlandStatePowerLab/flex_load_reserve_calculator) and [othman_neea_flex_load_calculator_26](https://github.com/PortlandStatePowerLab/othman_neea_flex_load_calculator_26)
+- Thomas Metzler - [thomas_neea_flex_load_26](https://github.com/PortlandStatePowerLab/thomas_neea_flex_load_26)
