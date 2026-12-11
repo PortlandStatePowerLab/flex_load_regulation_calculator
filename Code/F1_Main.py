@@ -1,6 +1,8 @@
+import errno
 import json
 import math
 import re
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import A3_adjustXML as adj_xml
@@ -159,6 +161,34 @@ def read_ace_signal(path, output_times, cadence, *, ace_start=None):
     return pd.Series(replay, index=output_times)
 
 
+@contextmanager
+def prepared_inputs(prepared_root):
+    """Clean up this run's inputs, then remove the shared parent if empty."""
+    while True:
+        prepared_root.mkdir(exist_ok=True)
+        try:
+            run_inputs = TemporaryDirectory(prefix="f1_", dir=prepared_root)
+        except FileNotFoundError:
+            # Another run may remove the empty parent between mkdir and creation.
+            continue
+        break
+
+    try:
+        with run_inputs as prepared_dir:
+            yield prepared_dir
+    finally:
+        try:
+            prepared_root.rmdir()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            # Other runs or separately prepared inputs may still use this folder.
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST) and getattr(
+                error, "winerror", None
+            ) != 145:
+                raise
+
+
 def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark=False):
     output_folder = Path(output_folder).expanduser()
     if not output_folder.is_absolute():
@@ -267,8 +297,7 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
     prepared_root = project_dir / "Combo Regulation All Input Files"
     if prepared_root.resolve() != prepared_root:
         raise ValueError(f"Generated input directory must be inside the project: {prepared_root}")
-    prepared_root.mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix="f1_", dir=prepared_root) as prepared_dir:
+    with prepared_inputs(prepared_root) as prepared_dir:
         report_overall(0, "Preparing inputs")
         adj_xml.main(
             device_type=selected_device,
