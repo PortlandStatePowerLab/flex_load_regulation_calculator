@@ -44,6 +44,8 @@ The calculator writes time series, summaries, and plots to a run folder inside t
 | [Example Regulation XMLs/](Example%20Regulation%20XMLs/) | Device files you can import into Excel |
 | [All Portland Input Files/](All%20Portland%20Input%20Files/) | Portland-area building inputs and schedules |
 | [requirements.txt](requirements.txt) | Python dependencies, including OCHRE and xlwings |
+| [HistoricalACE - CAISO/](HistoricalACE%20-%20CAISO/) | CAISO's 2025 ACE, in 1- and 10-minute intervals |
+| [Technical_Flex_Load_Calculator_User_Guide_Regulation](Technical_Flex_Load_Calculator_User_Guide_Regulation.pdf) | User guide for the calculator |
 
 ## Troubleshooting
 
