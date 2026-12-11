@@ -353,6 +353,11 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
             if selected_device == "HPWH" and max(up_cap, down_cap) == 0:
                 print("Check the HPWH ratings in Excel. Enter compressor and resistance "
                       "power in W and heating capacity in BTU/hr.")
+            if selected_device == "Dryer" and down_cap == 0:
+                print("Dryer INC needs enough running or deferrable cycles throughout "
+                      "the selected window. Check 'Down Capacity (kW)' in capacity.csv "
+                      "for available shed power by timestep. A different window or a "
+                      "larger fleet may have positive capacity at the same percentile.")
             print(f"Baseline results: {baseline_summary['baseline_path']}")
             return {
                 **results,

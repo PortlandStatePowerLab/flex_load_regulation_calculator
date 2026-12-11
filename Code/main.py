@@ -257,7 +257,8 @@ def read_Excel(pyvals_sheet, *, ace_file=None):
 
     direction_value = pyvals_sheet.range("C16").value
     direction_key = "" if direction_value is None else str(direction_value).strip().casefold()
-    direction_names = {"inc": "load_up", "dec": "load_down", "both": "both", "": "both"}
+    # Excel uses generation directions. The simulator uses consumption directions.
+    direction_names = {"inc": "load_down", "dec": "load_up", "both": "both", "": "both"}
     if direction_key not in direction_names:
         raise ValueError(
             f"'Python Values'!C16 must contain INC, DEC, or Both. Got {direction_value!r}."
@@ -282,8 +283,8 @@ def read_Excel(pyvals_sheet, *, ace_file=None):
 
 def write_Excel(calc_sheet, results):
     calc_sheet.range("M29:N30").value = [
-        ["Regulation Capacity (DEC) (kW/device)", results["down_regulation_capacity_kw_per_device"]],
-        ["Regulation Capacity (INC) (kW/device)", results["up_regulation_capacity_kw_per_device"]],
+        ["Regulation Capacity (DEC) (kW/device)", results["up_regulation_capacity_kw_per_device"]],
+        ["Regulation Capacity (INC) (kW/device)", results["down_regulation_capacity_kw_per_device"]],
     ]
     calc_sheet.range("E16").value = results["output_folder"] #output folder
     calc_sheet.range("N31").value = results["performance_score"]

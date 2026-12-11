@@ -3,7 +3,7 @@
 An Excel calculator that estimates how much frequency regulation residential devices can provide and how closely they can follow a changing grid signal. The calculator uses [OCHRE](https://github.com/NREL/OCHRE) to simulate devices in Portland-area homes.
 
 - **Loads** include heat pump water heaters (HPWH), electric resistance water heaters (ERWH), HVAC, EV chargers, clothes dryers, and home batteries. Each run tests one load type.
-- **Regulation directions** include INC only, DEC only, or both, subject to the selected load type. The workbook offers INC only for clothes dryers and EV chargers.
+- **Regulation directions** are named from the generation side. INC means reducing consumption or increasing export. DEC means increasing consumption or reducing export. The workbook offers INC only for clothes dryers and EV chargers.
 - **Regulation signals** include sine waves with user-selected periods and recorded Area Control Error (ACE) from a CSV or Excel file.
 
 ## Requirements
@@ -55,6 +55,7 @@ The calculator writes time series, summaries, and plots to a run folder inside t
 | Python is missing or the version check fails | Install Python 3.12.10 and verify that `py -3.12 --version` reports `Python 3.12.10`. |
 | Package installation fails | Check your internet connection and rerun the calculator. The monitor output can help identify the dependency that failed. |
 | A sine period gives unexpected results | Confirm that you entered the period in minutes and that it is longer than twice the simulation reporting interval. |
+| Dryer INC capacity is 0 kW/device | Check the down-capacity column in the baseline `capacity.csv` during the selected window. It shows how much load the fleet could shed at each timestep. A small fleet can have too many idle minutes for the 10th-percentile capacity to be positive. Try a window with more dryer activity or use the full-fleet launcher. |
 | Recorded ACE fails to load | Check the headers, full dates and times, numeric values, and coverage for the requested duration. Remove duplicate timestamps in the selected interval. |
 
 ## Where to start as a contributor
