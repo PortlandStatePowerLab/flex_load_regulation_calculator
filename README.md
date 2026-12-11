@@ -1,4 +1,4 @@
-# Flex Load Regulation Calculator
+# Flex Load Regulation Calculator - CURRENTLY ONLY RUNS 10 HOMES
 
 An Excel calculator that estimates how much frequency regulation residential devices can provide and how closely they can follow a changing grid signal. The calculator uses [OCHRE](https://github.com/NREL/OCHRE) to simulate devices in Portland-area homes.
 
