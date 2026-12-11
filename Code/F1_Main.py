@@ -356,8 +356,24 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
             if selected_device == "Dryer" and down_cap == 0:
                 print("Dryer INC needs enough running or deferrable cycles throughout "
                       "the selected window. Check 'Down Capacity (kW)' in capacity.csv "
-                      "for available shed power by timestep. A different window or a "
-                      "larger fleet may have positive capacity at the same percentile.")
+                      "for available shed power by timestep.")
+                if regulation_start_time is not None:
+                    times = pd.DatetimeIndex(capacity_data["Time"])
+                    window = regulation.regulation_window(times, regulation_config)
+                    shed_kw = capacity_data.set_index("Time")["Down Capacity (kW)"]
+                    available_steps = int(shed_kw.loc[window].gt(0).sum())
+                    quantile = baseline_summary["capacity_availability_quantile"]
+                    print(f"Dryer shed capacity was available in {available_steps} of "
+                          f"{len(window)} timesteps in the selected window.")
+                    alternatives = shed_kw.rolling(len(window)).quantile(quantile).dropna()
+                    if not alternatives.empty and alternatives.max() > 0:
+                        best_end = alternatives.idxmax()
+                        step = pd.Timedelta(minutes=regulation_config["t_res"])
+                        best_start = best_end - (len(window) - 1) * step
+                        best_kw = alternatives.loc[best_end] / device_count
+                        print(f"For the same duration, try {best_start:%H:%M}. "
+                              f"This baseline estimates {best_kw:.3f} kW/device of "
+                              "Dryer INC capacity in that window.")
             print(f"Baseline results: {baseline_summary['baseline_path']}")
             return {
                 **results,
