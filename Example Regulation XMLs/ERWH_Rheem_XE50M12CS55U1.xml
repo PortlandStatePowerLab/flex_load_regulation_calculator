@@ -1,0 +1,43 @@
+<ERWH>
+    <DeviceName>Rheem Gladiator XE50M12CS55U1</DeviceName>
+    <Version>2</Version>
+
+    <OCHREInputs>
+
+    </OCHREInputs>
+
+    <EnergyInputs>
+
+    </EnergyInputs>
+
+    <RegInputs>
+        <!-- Sources: https://www.rheem.com/product/rheem-performance-platinum-gladiator-xe50m12cs55u1/ -->
+        <!-- https://www.homedepot.com/p/309627116 -->
+        <!-- Published: 50 gal nominal tank, 5500 W per element. Model assumes one element energized at a time. -->
+        <!-- Heating capacity is derived from 5500 W x 3.412 BTU/h per W, rounded to 18767 BTU/h. -->
+        <!-- 120-130 F temperature window, 30 s response and 120 s control interval are simulation assumptions. -->
+        <!-- Unverified interoperability flags use conservative defaults. -->
+        <HeatElePwr>5500</HeatElePwr>
+        <TankVol>50</TankVol>
+        <MaxCntrlWaterTemp>130</MaxCntrlWaterTemp>
+        <MinCntrlWaterTemp>120</MinCntrlWaterTemp>
+        <HeatCap>18767</HeatCap>
+        <RespTime>30</RespTime>
+        <CntrlInt>120</CntrlInt>
+
+        <Schedule>No</Schedule>
+        <App>Yes</App>
+        <Wireless>Yes</Wireless>
+        <ToU>No</ToU>
+        <Standard>No</Standard>
+        <UCM>No</UCM>
+        <Compliant>No</Compliant>
+        <DataCnfrmnt>0</DataCnfrmnt>
+        <ShiftCnfrmnt>0</ShiftCnfrmnt>
+    </RegInputs>
+
+    <ResInputs>
+
+    </ResInputs>
+
+</ERWH>

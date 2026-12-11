@@ -1,0 +1,28 @@
+<EV>
+    <DeviceName>ChargePoint Home Flex 32 A + 2023 Chevrolet Bolt EV</DeviceName>
+    <Version>2</Version>
+    <OCHREInputs />
+    <EnergyInputs />
+    <RegInputs>
+        <!-- 240 V at 32 A and a 65 kWh modeled vehicle battery. -->
+        <ChargePwr>7.68</ChargePwr>
+        <BattCap>65</BattCap>
+        <!-- Simulation assumptions: %, %, s, s. -->
+        <BattFlex>20</BattFlex>
+        <ChargeEffic>90</ChargeEffic>
+        <RespTime>30</RespTime>
+        <CntrlInt>120</CntrlInt>
+        <Schedule>Yes</Schedule>
+        <App>Yes</App>
+        <Wireless>Yes</Wireless>
+        <ToU>Yes</ToU>
+        <!-- SAE J1772 connector. -->
+        <Standard>Yes</Standard>
+        <!-- Conservative defaults pending verification against calculator criteria. -->
+        <UCM>No</UCM>
+        <Compliant>No</Compliant>
+        <DataCnfrmnt>0</DataCnfrmnt>
+        <ShiftCnfrmnt>0</ShiftCnfrmnt>
+    </RegInputs>
+    <ResInputs />
+</EV>

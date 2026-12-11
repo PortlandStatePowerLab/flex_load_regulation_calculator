@@ -1,0 +1,27 @@
+<HPWH>
+    <DeviceName>AO Smith HP1050H45DVCTA-1</DeviceName>
+    <Version>2</Version>
+
+    <Inputs>
+        <CompPwr>450</CompPwr>
+        <ResistPwr>4500</ResistPwr>
+        <TankVol>46</TankVol>
+        <MaxWaterTemp>150</MaxWaterTemp>
+        <MinWaterTemp>95</MinWaterTemp>
+        <COPUEF>3.45</COPUEF>
+        <HeatCap>6824</HeatCap>
+        <ResponseTime>30</ResponseTime>
+        <CntrlInt>120</CntrlInt>
+    </Inputs>
+
+    <Schedule>Yes</Schedule>
+    <App>Yes</App>
+    <Wireless>Yes</Wireless>
+    <ToU>Yes</ToU>
+    <Standard>Yes</Standard>
+    <UCM>Yes</UCM>
+    <Compliant>Yes</Compliant>
+    <DataCnfrmnt>0.5</DataCnfrmnt>
+    <ShiftCnfrmnt>0.5</ShiftCnfrmnt>
+
+</HPWH>

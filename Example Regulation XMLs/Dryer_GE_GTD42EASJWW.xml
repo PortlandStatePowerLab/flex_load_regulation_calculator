@@ -1,0 +1,41 @@
+<Dryer>
+    <DeviceName>GE GTD42EASJWW electric dryer</DeviceName>
+    <Version>2</Version>
+
+    <OCHREInputs>
+
+    </OCHREInputs>
+
+    <EnergyInputs>
+
+    </EnergyInputs>
+
+    <RegInputs>
+        <!-- Source: https://www.geappliances.com/appliance/GE-7-2-cu-ft-Capacity-aluminized-alloy-drum-Electric-Dryer-GTD42EASJWW -->
+        <!-- Published electrical rating at 240 V: 5600 W (5.6 kW). -->
+        <!-- Scenario assumptions: 2.3 kWh per cycle, 55 min typical duration, and 30 min maximum deferral. -->
+        <!-- The 30 s response and 120 s control interval assume simulated control. This example assumes no native remote scheduling or dispatch interface. -->
+        <!-- Unverified interoperability flags use conservative defaults. -->
+        <RatedPwr>5.6</RatedPwr>
+        <CycleEnergy>2.3</CycleEnergy>
+        <TypCycDur>55</TypCycDur>
+        <MaxDefTime>30</MaxDefTime>
+        <RespTime>30</RespTime>
+        <CntrlInt>120</CntrlInt>
+
+        <Schedule>No</Schedule>
+        <App>No</App>
+        <Wireless>No</Wireless>
+        <ToU>No</ToU>
+        <Standard>No</Standard>
+        <UCM>No</UCM>
+        <Compliant>No</Compliant>
+        <DataCnfrmnt>0</DataCnfrmnt>
+        <ShiftCnfrmnt>0</ShiftCnfrmnt>
+    </RegInputs>
+
+    <ResInputs>
+
+    </ResInputs>
+
+</Dryer>

@@ -1,0 +1,46 @@
+<HVAC>
+    <DeviceName>Mitsubishi MSZ-FS12NA / MUZ-FS12NA heat pump</DeviceName>
+    <Version>2</Version>
+
+    <OCHREInputs>
+
+    </OCHREInputs>
+
+    <EnergyInputs>
+
+    </EnergyInputs>
+
+    <RegInputs>
+        <!-- Source: https://s3.amazonaws.com/enter.mehvac.com/DAMRoot/Original/10006/M_SUBMITTAL_MSZ-FS12NA_MUZ-FS12NA_en.pdf -->
+        <!-- Rated capacities: 12300 BTU/h heating at 47 F and 12000 BTU/h cooling at 95 F. -->
+        <!-- The calculator uses one rated electrical input. This example uses 870 W for both modes (published cooling rating; heating is 850 W). -->
+        <!-- Minimum modulation uses a single 30% proxy based on heating minimum/rated capacity (3700/12300). Cooling is about 21% at rating conditions. -->
+        <!-- 68-76 F indoor bounds, 3 kWh/F effective building thermal capacity, 30 s response and 120 s control interval are scenario assumptions. -->
+        <!-- Schedule, app and wireless flags assume the base equipment with no connected controller or scheduling accessory. -->
+        <!-- Unverified interoperability flags use conservative defaults. -->
+        <ElectPwr>870</ElectPwr>
+        <HeatCap>12300</HeatCap>
+        <CoolCap>12000</CoolCap>
+        <MinMod>30</MinMod>
+        <MaxIndoorTemp>76</MaxIndoorTemp>
+        <MinIndoorTemp>68</MinIndoorTemp>
+        <RespTime>30</RespTime>
+        <CntrlInt>120</CntrlInt>
+        <BuildCap>3</BuildCap>
+
+        <Schedule>No</Schedule>
+        <App>No</App>
+        <Wireless>No</Wireless>
+        <ToU>No</ToU>
+        <Standard>No</Standard>
+        <UCM>No</UCM>
+        <Compliant>No</Compliant>
+        <DataCnfrmnt>0</DataCnfrmnt>
+        <ShiftCnfrmnt>0</ShiftCnfrmnt>
+    </RegInputs>
+
+    <ResInputs>
+
+    </ResInputs>
+
+</HVAC>

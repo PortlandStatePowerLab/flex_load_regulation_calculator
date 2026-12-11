@@ -1,0 +1,42 @@
+<Battery>
+    <DeviceName>Tesla Powerwall 3</DeviceName>
+    <Version>2</Version>
+
+    <OCHREInputs>
+
+    </OCHREInputs>
+
+    <EnergyInputs>
+
+    </EnergyInputs>
+
+    <RegInputs>
+        <!-- Source: https://energylibrary.tesla.com/docs/Public/EnergyStorage/Powerwall/3/Datasheet/en-us/Powerwall-3-Datasheet.pdf -->
+        <!-- Published: 13.5 kWh nominal AC energy, 5 kW continuous charge, and up to 11.5 kW nominal AC output. -->
+        <!-- The model uses one power limit, so 5 kW applies symmetrically. Recovery also uses 5 kW. -->
+        <!-- Assumed 10-90% SOC window: 13.5 kWh x 0.80 = 10.8 kWh usable. Response and dispatch values are simulation assumptions. -->
+        <!-- Schedule and ToU refer to Tesla Time-Based Control: https://www.tesla.com/support/energy/powerwall/mobile-app/savings-mode-user-guide -->
+        <!-- Unverified interoperability flags use conservative defaults. -->
+        <RatedPwr>5</RatedPwr>
+        <UsableEnergyCap>10.8</UsableEnergyCap>
+        <SoCOpRng>80</SoCOpRng>
+        <MaxRespTime>30</MaxRespTime>
+        <RecoveryRate>5</RecoveryRate>
+        <CommInt>120</CommInt>
+
+        <Schedule>Yes</Schedule>
+        <App>Yes</App>
+        <Wireless>Yes</Wireless>
+        <ToU>Yes</ToU>
+        <Standard>No</Standard>
+        <UCM>No</UCM>
+        <Compliant>No</Compliant>
+        <DataCnfrmnt>0</DataCnfrmnt>
+        <ShiftCnfrmnt>0</ShiftCnfrmnt>
+    </RegInputs>
+
+    <ResInputs>
+
+    </ResInputs>
+
+</Battery>
