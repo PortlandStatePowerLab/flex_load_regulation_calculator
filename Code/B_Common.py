@@ -383,8 +383,8 @@ def load_configuration(Season, Weekday, Output_Folder):
     script_dir = os.path.dirname(os.path.abspath(__file__))
     fl_dir = str(Path(script_dir).parent.parent)
     WORKING_DIR = os.path.dirname(fl_dir)
-    INPUT_DIR = os.path.join(fl_dir, Input_folder, "bldg")
-    WEATHER_DIR = os.path.join(fl_dir, "Weather")
+    INPUT_DIR = os.path.join(Path(script_dir).parent, Input_folder, "bldg")
+    WEATHER_DIR = os.path.join(Path(script_dir).parent, "Weather")
     WEATHER_FILE = os.path.join(WEATHER_DIR, "USA_OR_Portland.Intl.AP.726980_TMY3.epw")
     XML_ADDRESS = "home.xml"
     CSV_ADDRESS = "in.schedules.csv"
