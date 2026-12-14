@@ -1,5 +1,3 @@
-"""Run the calculator workflow with a ten-home simulation fleet."""
-
 from main import main
 
 

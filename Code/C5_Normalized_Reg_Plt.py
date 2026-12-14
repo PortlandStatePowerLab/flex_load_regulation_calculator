@@ -35,7 +35,7 @@ import pandas as pd
 RUN_DIR = None  # Default: latest completed B1/B2 pair.
 
 
-def plot_period(response, start, end, plot_file, y_limit, no_show):
+def plot_period(response, start, end, plot_file, y_limit, no_show, *, period_minutes=None):
     """Save the selected regulation period with both normalized curves."""
     fig, ax = plt.subplots(figsize=(7, 4))
     ax.plot(response["Time"], response["normalized_actual_response"],
@@ -45,7 +45,10 @@ def plot_period(response, start, end, plot_file, y_limit, no_show):
     ax.axhline(0.0, color="black", linewidth=1, alpha=0.6)
     ax.set_ylim(-y_limit, y_limit)
     ax.set_xlim(start, end)
-    ax.set_title("Normalized Regulation Response", fontsize=12)
+    title = "Normalized Regulation Response"
+    if period_minutes is not None:
+        title += f" ({period_minutes:g} min period)"
+    ax.set_title(title, fontsize=12)
     ax.set_xlabel("Time", fontsize=12)
     ax.set_ylabel("Fraction of Regulation Capacity", fontsize=12)
     ax.tick_params(axis="both", labelsize=10)
@@ -61,7 +64,7 @@ def plot_period(response, start, end, plot_file, y_limit, no_show):
         plt.close(fig)
 
 
-def main(run_dir=None, no_show=False, run_id=None):
+def main(run_dir=None, no_show=False, run_id=None, *, period_minutes=None):
     """Return the normalized response and the path of the saved PNG."""
     run_dir = resolve_run(RUN_DIR if run_dir is None and run_id is None else run_dir, run_id)
     ready_data_dir = run_dir / "Ready_data"
@@ -96,7 +99,7 @@ def main(run_dir=None, no_show=False, run_id=None):
           for column in ("normalized_actual_response", "normalized_target_response")),
     )
     plot_path = Path(f"{prefix}_normalized_power_plot.png")
-    plot_period(response, start, end, plot_path, y_limit, no_show)
+    plot_period(response, start, end, plot_path, y_limit, no_show, period_minutes=period_minutes)
     if not no_show:
         plt.show()
     return response, plot_path

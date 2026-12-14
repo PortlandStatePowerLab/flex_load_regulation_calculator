@@ -32,6 +32,8 @@ from ochre.Equipment.HVAC import ASHPHeater, ASHPCooler
 from ochre.Models.Envelope import rho_air, cp_air
 from ochre.utils import load_hpxml
 
+from A3_adjustXML import PROJECT_DIR, project_path
+
 
 class CalculatorEV(ElectricVehicle):
     def __init__(self, charging_efficiency=EV_EFFICIENCY, usable_flexibility=1.0, **kwargs):
@@ -104,7 +106,12 @@ class CalculatorHVAC:
 
 
 class CalculatorHeater(CalculatorHVAC, ASHPHeater):
-    pass
+    def __init__(self, calculator_rated_power=None, **kwargs):
+        if calculator_rated_power is not None:
+            # The calculator describes one rated unit and has no backup-heat
+            # input. Do not dispatch the HPXML template's auxiliary heat strip.
+            kwargs["Backup Capacity (W)"] = 0
+        super().__init__(calculator_rated_power=calculator_rated_power, **kwargs)
 
 
 class CalculatorCooler(CalculatorHVAC, ASHPCooler):
@@ -304,18 +311,19 @@ def aggregate_home_results(homes, work_dir, expected_times, required_by_home,
     """Write the column union one home at a time instead of holding the fleet."""
     if not homes:
         raise ValueError("Cannot aggregate an empty fleet")
+    work_dir = Path(work_dir).resolve()
     sources = []
     columns = []
     for home in homes:
         name = Path(home).name
-        source = Path(work_dir) / "homes" / name / f"home_{kind}.csv"
+        source = work_dir / "homes" / name / f"home_{kind}.csv"
         if not source.is_file():
             raise FileNotFoundError(source)
         sources.append((name, source))
         for column in [*pd.read_csv(source, nrows=0).columns, "Home"]:
             if column not in columns:
                 columns.append(column)
-    output = Path(work_dir) / f"{kind}.csv"
+    output = work_dir / f"{kind}.csv"
     with output.open("w", encoding="utf-8", newline="") as stream:
         for index, (name, source) in enumerate(sources):
             frame = validate(pd.read_csv(source), expected_times, name, required_by_home[name])
@@ -370,22 +378,17 @@ def load_configuration(Season, Weekday, Output_Folder):
 
     Input_folder = "Combo Regulation All Input Files"
 
-    # Original OCHRE defaults folder
-    ochre_dir = Path(ochre.__file__).resolve().parent
-    DEFAULT_INPUT = ochre_dir / "defaults" / "Input Files"
-    # print("OCHRE installed at:", ochre_dir)
-    # print(DEFAULT_INPUT)
+    # Results may be saved anywhere the user selects.
+    results_dir = (PROJECT_DIR / Path(Output_Folder).expanduser()).resolve()
+    ochre_defaults = project_path(Path(ochre.__file__).parent / "defaults")
+    weather_name = "USA_OR_Portland.Intl.AP.726980_TMY3.epw"
+    DEFAULT_INPUT = project_path(ochre_defaults / "Input Files")
+    DEFAULT_WEATHER = project_path(ochre_defaults / "Weather" / weather_name)
 
-    DEFAULT_WEATHER = ochre_dir / "defaults" / "Weather" / "USA_OR_Portland.Intl.AP.726980_TMY3.epw"
-    # G4100510 is Multnomah county weather station, code will complain this is missing but it doesn't work if you actually try to use it
-
-    # working folder
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    fl_dir = str(Path(script_dir).parent.parent)
-    WORKING_DIR = os.path.dirname(fl_dir)
-    INPUT_DIR = os.path.join(Path(script_dir).parent, Input_folder, "bldg")
-    WEATHER_DIR = os.path.join(Path(script_dir).parent, "Weather")
-    WEATHER_FILE = os.path.join(WEATHER_DIR, "USA_OR_Portland.Intl.AP.726980_TMY3.epw")
+    script_dir = str(project_path("Code"))
+    INPUT_DIR = str(project_path(Path(Input_folder) / "bldg"))
+    WEATHER_DIR = project_path("Weather")
+    WEATHER_FILE = str(project_path(WEATHER_DIR / weather_name))
     XML_ADDRESS = "home.xml"
     CSV_ADDRESS = "in.schedules.csv"
 
@@ -525,7 +528,7 @@ def load_configuration(Season, Weekday, Output_Folder):
     # ---------------------------------------------------------
     # LOAD DEVICES FROM CSV
     # ---------------------------------------------------------
-    devices_file = os.path.join(script_dir, "B0_Devices.csv")
+    devices_file = project_path(Path(script_dir) / "B0_Devices.csv")
     try:
         df_devices = pd.read_csv(devices_file)
         # Convert to dictionary mapping 'Device' to 'Simulation'
@@ -607,10 +610,10 @@ def load_configuration(Season, Weekday, Output_Folder):
         "DEFAULT_INPUT": DEFAULT_INPUT,
         "DEFAULT_WEATHER": DEFAULT_WEATHER,
         "script_dir": script_dir,
-        "fl_dir": fl_dir,
-        "WORKING_DIR": WORKING_DIR,
+        "fl_dir": str(PROJECT_DIR),
+        "WORKING_DIR": str(PROJECT_DIR),
         "INPUT_DIR": INPUT_DIR,
-        "WEATHER_DIR": WEATHER_DIR,
+        "WEATHER_DIR": str(WEATHER_DIR),
         "WEATHER_FILE": WEATHER_FILE,
         "XML_ADDRESS": XML_ADDRESS,
         "CSV_ADDRESS": CSV_ADDRESS,
@@ -739,8 +742,8 @@ def load_configuration(Season, Weekday, Output_Folder):
         # Runtime settings do not change the physical model or control cadence.
         "FLEET_WORKERS": 2,
         "NUMERICAL_THREADS": 1,
-        "OUTPUT_FOLDER": Output_Folder,
-        "RESULTS_DIR": str(Path(__file__).resolve().parent.parent / Output_Folder),
+        "OUTPUT_FOLDER": str(results_dir),
+        "RESULTS_DIR": str(results_dir),
     }
 
 
@@ -1199,6 +1202,7 @@ def get_ev_charger_power(hpxml_path, default_kw=20):
     """
     Parses the home's HPXML file to determine the power the EV charger draws
     """
+    hpxml_path = project_path(hpxml_path)
     try:
         tree = ET.parse(hpxml_path)
         root = tree.getroot()
@@ -1224,6 +1228,7 @@ def get_ev_capacity_or_range(hpxml_path, default_capacity_kwh=60.0):
     Parses the home's HPXML file to determine the EV's usable or nominal battery capacity.
     Returns capacity in kWh.
     """
+    hpxml_path = project_path(hpxml_path)
     try:
         tree = ET.parse(hpxml_path)
         root = tree.getroot()
@@ -1360,6 +1365,49 @@ def estimate_wh_regulation_capacity_kw(home, wh, settings):
 
     return up_kw, down_kw
 
+def erwh_reserve(wh, settings):
+    """Return charge, deferral and immediately accessible charge in kWh thermal."""
+    t = np.asarray(wh.model.states, dtype=float)
+    c = np.asarray(wh.model.capacitances, dtype=float)  # OCHRE J/K, top to bottom
+    if (t.ndim != 1 or not t.size or t.shape != c.shape
+            or not np.isfinite(t).all() or not np.isfinite(c).all() or (c <= 0).any()):
+        raise ValueError("Invalid ERWH node temperatures or thermal capacitances")
+    margin = settings.get("WH_LIMIT_MARGIN_C", 0.0)
+    high = settings["WH_MAX_TEMPERATURE_C"] - margin
+    low = settings["WH_MIN_TEMPERATURE_C"] + margin
+    if not np.isfinite([low, high]).all() or low >= high:
+        raise ValueError("Invalid ERWH thermal limits")
+    charge = c * np.maximum(high - t, 0) / 3.6e6
+    defer = np.dot(c, np.maximum(t - low, 0)) / 3.6e6
+    if t[settings["WH_SERVICE_NODE_INDEX"]] <= low:
+        defer = 0.
+    # Only off tanks that can start can add load. An element heats its
+    # own node and the water above it. Do not count cold water below it.
+    reachable = 0.
+    if wh.mode == "Off" and t.max() < high:
+        probe = copy.copy(wh)
+        probe.setpoint_temp = settings["WH_Tcontrol_LOADC"]
+        probe.deadband_temp = settings["WH_Tcontrol_LOADdeadbandC"]
+        mode = probe.run_thermostat_control()
+        if mode in ("Upper On", "Lower On"):
+            index = wh.t_upper_idx if mode == "Upper On" else wh.t_lower_idx
+            reachable = charge[:index + 1].sum()
+    return float(charge.sum()), float(defer), float(reachable)
+
+
+def erwh_fleet_reserve(fleet, dwelling, settings):
+    """Sample before the interval so the first row is the actual starting state."""
+    if settings.get("DEVICE_TYPE") != "ERWH":
+        return {}
+    totals = np.zeros(3)
+    for home in fleet:
+        for wh in home[dwelling].equipment.values():
+            if wh.end_use == "Water Heating" and wh.is_electric:
+                totals += erwh_reserve(wh, settings)
+    return dict(zip(("ERWH charge (kWh thermal)", "ERWH deferral (kWh thermal)",
+                     "ERWH accessible charge (kWh thermal)"), totals.tolist()))
+
+
 def build_equip(home_path, config):
     """Return fresh OCHRE equipment overrides and home-specific EV information.
 
@@ -1367,7 +1415,7 @@ def build_equip(home_path, config):
     HVAC and dryer equipment continue to come from HPXML, as in EnergySched.
     """
     equipment = {}
-    hpxml_file = os.path.join(home_path, config["XML_ADDRESS"])
+    hpxml_file = project_path(Path(home_path) / config["XML_ADDRESS"])
     home_info = {"home_charger_kw": None, "home_ev_capacity": None}
     if config["WH_SIMULATION"] == "ON":
         equipment["Water Heating"] = {
@@ -1483,13 +1531,16 @@ def init_home(home_path, config, schedule_file, run_kind="baseline"):
     """
     if run_kind not in {"baseline", "controlled"}:
         raise ValueError("run_kind must be 'baseline' or 'controlled'")
+    home_path = project_path(home_path)
+    schedule_file = project_path(schedule_file)
+    weather_file = project_path(config["WEATHER_FILE"])
     equipment, home_info = build_equip(home_path, config)
     home_name = os.path.basename(os.path.normpath(home_path))
     digits = re.sub(r"\D", "", home_name)
     home_seed = int(digits) if digits else 0
     random.seed(home_seed)
     np.random.seed(home_seed)
-    xml_path = os.path.join(home_path, config["XML_ADDRESS"])
+    xml_path = str(project_path(home_path / config["XML_ADDRESS"]))
     envelope = {}
     if "HVAC_BUILDING_THERMAL_CAPACITY" in config:
         properties, _ = load_hpxml(hpxml_file=xml_path)
@@ -1505,7 +1556,7 @@ def init_home(home_path, config, schedule_file, run_kind="baseline"):
         duration=dt.timedelta(days=config["Duration"]),
         hpxml_file=xml_path,
         hpxml_schedule_file=os.fspath(schedule_file),
-        weather_file=config["WEATHER_FILE"],
+        weather_file=str(weather_file),
         verbosity=7,
         # Combo writes the validated per-home and aggregate exports itself.
         # Keep full diagnostics in memory without duplicate OCHRE CSV/JSON,
@@ -1595,7 +1646,7 @@ def format_results(df, config):
 
 def signal_aggregator_mean(REG_DIR, REG_ADDRESS, REG_TYPE, Start, Duration, t_res, reg_signal=None):
     if reg_signal is None:
-        reg_signal = pd.read_csv(os.path.join(REG_DIR, REG_ADDRESS))
+        reg_signal = pd.read_csv(project_path(Path(REG_DIR) / REG_ADDRESS))
     # assume sig_step in seconds and t_res in minutes
     reg_signal["timestamp"] = pd.to_datetime(reg_signal["Time"])
 
@@ -1649,12 +1700,9 @@ def save_sig(reg_sig, REG_DIR, REG_TYPE):
         "Signal": reg_sig.values
     })
 
-    os.makedirs(REG_DIR, exist_ok=True)
-
-    saved_sig.to_csv(
-        os.path.join(REG_DIR, f"{REG_TYPE}_filtered.csv"),
-        index=False
-    )
+    output_file = project_path(Path(REG_DIR) / f"{REG_TYPE}_filtered.csv")
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    saved_sig.to_csv(output_file, index=False)
 
     # print("Filtered regulation signal saved.")
 
@@ -1679,6 +1727,36 @@ def configure_regulation(Start, Duration, t_res, sine_freq):
     REG_SIGNAL = pd.Series(np.sin(2 * np.pi * sine_freq * elapsed_minutes),
                            index=sim_times)
     return REG_SIGNAL
+
+
+def _configure_erwh_thermostat(settings, minimum_f, maximum_f):
+    """Place the three ERWH thermostat bands inside the input range."""
+    span = maximum_f - minimum_f
+    # The input gives limits, not a normal setpoint. Center the normal
+    # hysteresis band, leaving room on either side for a dispatch.
+    normal_db = min(settings["WH_TdeadbandF"], span / 2)
+    shed_db = min(settings["WH_Tcontrol_LOADdeadbandF"], span / 4)
+    # A narrow load-up band often switches the upper element on first.
+    # A wider band lets the cooler lower portion call for heat while the
+    # upper thermostat is satisfied. Keep its trigger above the midpoint.
+    load_db = min(settings["WH_TdeadbandF"], 0.4 * span)
+    normal = (minimum_f + maximum_f + normal_db) / 2
+    for key, value in {
+        "WH_Tbaseline": normal,
+        "WH_Tcontrol_LOAD": maximum_f,
+        "WH_Tcontrol_SHED": minimum_f + shed_db,
+    }.items():
+        settings[key + "F"] = value
+        settings[key + "C"] = f_to_c(value)
+    for key, value in {
+        "WH_Tdeadband": normal_db,
+        "WH_Tcontrol_LOADdeadband": load_db,
+        "WH_Tcontrol_deadband": shed_db,
+    }.items():
+        settings[key + "F"] = value
+        settings[key + "C"] = f_to_c_DB(value)
+    settings["WH_Tinit"] = normal
+    settings["WH_TinitC"] = settings["WH_TbaselineC"]
 
 
 def apply_device_parameters(
@@ -1721,8 +1799,8 @@ def apply_device_parameters(
     settings[device_flags[device_type]] = "ON"
 
     # B_Common expects the directory containing building folders.
-    prepared_dir = Path(input_dir)
-    building_dir = prepared_dir / "bldg"
+    prepared_dir = project_path(input_dir)
+    building_dir = project_path(prepared_dir / "bldg")
 
     if building_dir.is_dir():
         prepared_dir = building_dir
@@ -1730,7 +1808,7 @@ def apply_device_parameters(
     if not prepared_dir.is_dir():
         raise FileNotFoundError(prepared_dir)
 
-    settings["INPUT_DIR"] = str(prepared_dir.resolve())
+    settings["INPUT_DIR"] = str(prepared_dir)
 
     controller = parameters.get("controller", {})
 
@@ -1880,5 +1958,9 @@ def apply_device_parameters(
             raise ValueError(
                 "Minimum water temperature must be below maximum"
             )
+        if device_type == "ERWH":
+            if minimum_f is None or maximum_f is None:
+                raise ValueError("ERWH requires both minimum and maximum water temperatures")
+            _configure_erwh_thermostat(settings, minimum_f, maximum_f)
 
     return settings

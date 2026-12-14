@@ -456,6 +456,8 @@ def _dispatch_candidates(fleet_data, sim_time, settings):
             if state.get("pending") is not None:
                 continue
             active = state.get("active_mode", "NORMAL")
+            if device == "WH" and settings.get("DEVICE_TYPE") == "ERWH" and home.get("erwh_retiring"):
+                continue  # The predicted loss is already included in the response budget.
 
             # Consider every alternative to the active command.
             # action_estimation applies operating limits and cycling checks.
@@ -469,9 +471,13 @@ def _dispatch_candidates(fleet_data, sim_time, settings):
                 if not np.isfinite(delta):
                     raise ValueError(f"Nonfinite action estimate for {device}")
                 if abs(delta) > 1e-9:
+                    headroom = _thermal_headroom(home, device, mode, sim_time, settings)
+                    if device == "WH" and mode == "LU" and settings.get("DEVICE_TYPE") == "ERWH":
+                        if headroom < max(settings["t_res"], settings["MIN_HOLD_MINUTES"]):
+                            continue
                     candidates.append({"home": home, "index": index, "device": device,
                                        "mode": mode, "delta_kw": delta,
-                                       "headroom": _thermal_headroom(home, device, mode, sim_time, settings),
+                                       "headroom": headroom,
                                        "count": home.get("device_dispatch_counts", {}).get(device, 0)})
     return candidates
 
@@ -495,6 +501,11 @@ def _thermal_headroom(home, device, mode, sim_time, settings):
     margins = []
     for eq in equipment:
         if device == "WH":
+            if settings.get("DEVICE_TYPE") == "ERWH":
+                _, defer, reachable = common.erwh_reserve(eq, settings)
+                energy = reachable if mode == "LU" else defer
+                margins.append(60 * energy / (eq.capacity_rated / 1000))
+                continue
             values = np.asarray(getattr(getattr(eq, "model", None), "states", []), dtype=float)
             if not values.size or not np.isfinite(values).all():
                 continue
@@ -591,6 +602,36 @@ def _share_continuous(entries, total, sim_time, settings):
     return commands.tolist()
 
 
+def _erwh_retirements(fleet, sim_time, settings):
+    """Predict losses of held load-up commands before the next control opportunity."""
+    losses = {}
+    for home in fleet:
+        home["erwh_retiring"] = False
+        state = home.get("command_state", {}).get("WH", {})
+        if (state.get("active_mode") != "LU" or state.get("pending") is not None
+                or "WH" in home.get("safety_modes", {})):
+            continue
+        _, heaters = _action_context(home, "WH", "LU", sim_time, settings)
+        for wh in heaters:
+            if wh.mode not in ("Upper On", "Lower On"):
+                # Avoid a stale LU command restarting after the tank cools.
+                home["erwh_retiring"] = True
+                continue
+            index = wh.t_upper_idx if wh.mode == "Upper On" else wh.t_lower_idx
+            end = index + 1
+            high = settings["WH_MAX_TEMPERATURE_C"] - settings.get("WH_LIMIT_MARGIN_C", 0.)
+            t = np.asarray(wh.model.states)
+            c = np.asarray(wh.model.capacitances)
+            joules = np.dot(c[:end], np.maximum(high - t[:end], 0.))
+            seconds = 60 * settings["t_res"]
+            steps = 0 if t.max() >= high else int(np.ceil(joules / (wh.capacity_rated * seconds)))
+            delay = _response_steps(home, "WH", sim_time, settings)
+            if steps < delay + settings["CONTROL_INTERVAL_STEPS"]:
+                losses[steps] = losses.get(steps, 0.) + float(wh.electric_kw)
+                home["erwh_retiring"] = True
+    return losses
+
+
 def dispatch_regulation_signal(fleet_data, reg_sig, previous_actual_delta_kw,
                                UP_REG_CAP, DWN_REG_CAP, CONFIG, sim_time):
     """Request per-device modes without advancing dwellings or delay timers.
@@ -613,6 +654,15 @@ def dispatch_regulation_signal(fleet_data, reg_sig, previous_actual_delta_kw,
             or min(up_cap, down_cap, deadband, limit) < 0 or not 0 <= gain <= 1):
         raise ValueError("Invalid dispatch capacities, feedback settings, or measured response")
     target = signal * (up_cap if signal >= 0 else down_cap)
+    erwh = CONFIG.get("DEVICE_TYPE") == "ERWH"
+    losses = _erwh_retirements(fleet_data, sim_time, CONFIG) if erwh else {}
+
+    def expected_loss(k):
+        # Weight a cutoff by the fraction of the next command interval it affects.
+        width = CONFIG.get("CONTROL_INTERVAL_STEPS", 1)
+        return sum(power * min(1., max(0., (k + width - step) / width))
+                   for step, power in losses.items())
+
     pending_by_step = {}
     pending_kw = 0.0
     canceled = 0
@@ -621,6 +671,8 @@ def dispatch_regulation_signal(fleet_data, reg_sig, previous_actual_delta_kw,
         # rejected request forever or canceling a retained delayed command.
         home["device_modes"] = {}
         home["estimated_changes_kw"] = {}
+        if erwh and home["erwh_retiring"]:
+            home["device_modes"]["WH"] = "NORMAL"
         for device in _dispatch_devices(home):
             state = home.get("command_state", {}).get(device, {})
             pending = state.get("pending")
@@ -637,7 +689,7 @@ def dispatch_regulation_signal(fleet_data, reg_sig, previous_actual_delta_kw,
             k = max(0, int(np.ceil((due - sim_time).total_seconds() / (60 * CONFIG["t_res"]))))
             future_signal = np.clip(signal + k * home.get("regulation_signal_slope", 0.), -1., 1.)
             future_target = future_signal * (up_cap if future_signal >= 0 else down_cap)
-            remaining = future_target - measured - sum(v for step, v in pending_by_step.items() if step <= k)
+            remaining = future_target - measured + expected_loss(k) - sum(v for step, v in pending_by_step.items() if step <= k)
             if (device in home.get("safety_modes", {})
                     or abs(remaining) <= deadband
                     or change * remaining <= 0
@@ -676,7 +728,7 @@ def dispatch_regulation_signal(fleet_data, reg_sig, previous_actual_delta_kw,
         k = _response_steps(candidate["home"], candidate["device"], sim_time, CONFIG)
         future_signal = np.clip(signal + k * candidate["home"].get("regulation_signal_slope", 0.), -1., 1.)
         future_target = future_signal * (up_cap if future_signal >= 0 else down_cap)
-        prediction = measured + sum(v for step, v in pending_by_step.items() if step <= k)
+        prediction = measured - expected_loss(k) + sum(v for step, v in pending_by_step.items() if step <= k)
         remaining = float(np.clip(gain * (future_target - prediction), -limit, limit))
         remaining -= sum(v for step, v in applied_by_step.items() if step <= k)
         if key in used or abs(remaining) <= deadband or delta * remaining <= 0:
@@ -744,6 +796,8 @@ def dispatch_regulation_signal(fleet_data, reg_sig, previous_actual_delta_kw,
                                  "mode": "POWER", "estimated_delta_kw": delta})
 
     device_diagnostics = {}
+    if erwh:
+        device_diagnostics["ERWH forecast cutoff (kW)"] = sum(losses.values())
     for device in ("WH", "HVAC", "EV", "Battery"):
         alternatives = [c for c in candidates if c["device"] == device]
         bounds = [e for e in continuous if e[1] == device]
@@ -796,6 +850,43 @@ def regulation_window(times, config):
     return selected
 
 
+def erwh_energy_limits(config, capacity, signals):
+    """Bound independent offers by pre-step node reserves and cumulative requests.
+
+    Use the same offer for the entire sweep. Do not count future water draws,
+    or assume a successful response in the opposite direction, as recovery.
+    """
+    times = pd.DatetimeIndex(capacity["Time"])
+    window = regulation_window(times, config)
+    fields = ["ERWH charge (kWh thermal)", "ERWH deferral (kWh thermal)",
+              "ERWH accessible charge (kWh thermal)"]
+    if any(key not in capacity for key in fields):
+        raise ValueError("Re-run the ERWH baseline to collect tank node reserves.")
+    energy = capacity.set_index(times).loc[window, fields].to_numpy(dtype=float)
+    if not len(energy) or not np.isfinite(energy).all() or (energy < 0).any():
+        raise ValueError("Invalid ERWH baseline energy")
+    # Accessible charge excludes tanks already heating and nodes below the
+    # selected element. Reserve at most what was accessible at window start.
+    budget = energy[:, :2].copy()
+    budget[:, 0] = np.minimum(budget[:, 0], energy[0, 2])
+    budget[:, 1] = np.minimum(budget[:, 1], energy[0, 1])
+    limits = np.full(2, np.inf)
+    for signal in signals:
+        if isinstance(signal, pd.Series) and isinstance(signal.index, pd.DatetimeIndex):
+            signal = signal.reindex(window)
+        values = np.asarray(signal, dtype=float)
+        if values.shape != (len(window),) or not np.isfinite(values).all():
+            raise ValueError("Invalid ERWH sizing signal or window length")
+        values = np.clip(values, -1., 1.)
+        fractions = np.maximum(np.column_stack((values, -values)), 0.)
+        # Compare each prefix of the trace to storage at that point in the
+        # baseline. ERWH element efficiency is modeled as unity.
+        hours = fractions.cumsum(axis=0) * config["t_res"] / 60
+        bounds = np.divide(budget, hours, out=np.full_like(hours, np.inf), where=hours > 1e-9)
+        limits = np.minimum(limits, bounds.min(axis=0))
+    return [float(limit) if np.isfinite(limit) else None for limit in limits]
+
+
 def dispatch_capacities(baseline_capacity, baseline_summary, config):
     """Estimate directional capacity over the configured dispatch window."""
     if not config.get("SIZE_CAPACITY_FOR_REGULATION_WINDOW", False):
@@ -806,17 +897,23 @@ def dispatch_capacities(baseline_capacity, baseline_summary, config):
     window = regulation_window(times, config)
     capacities = baseline_capacity.loc[times.isin(window)]
     quantile = float(baseline_summary["capacity_availability_quantile"])
-    return (float(capacities["Up Capacity (kW)"].quantile(quantile)),
-            float(capacities["Down Capacity (kW)"].quantile(quantile)))
+    offers = [float(capacities[f"{side} Capacity (kW)"].quantile(quantile))
+              for side in ("Up", "Down")]
+    if config.get("DEVICE_TYPE") == "ERWH" and "ERWH_ENERGY_LIMITS_KW" in config:
+        return tuple(min(offer, cap) if cap is not None else offer
+                     for offer, cap in zip(offers, config["ERWH_ENERGY_LIMITS_KW"]))
+    return tuple(offers)
 
 
-def load_reg_sig(CONFIG, sine_freq):
-    reg_sig = common.configure_regulation(CONFIG["Start"], CONFIG["Duration"], CONFIG["t_res"], sine_freq)
+def load_reg_sig(CONFIG, sine_freq, window_start=None):
+    start = CONFIG["Start"] if window_start is None else window_start
+    reg_sig = common.configure_regulation(start, CONFIG["Duration"], CONFIG["t_res"], sine_freq)
 
     if reg_sig is None:
         raise ValueError("Failed to generate the regulation signal")
 
-    return reg_sig
+    # Begin with an active half-cycle for generation INC (load reduction).
+    return -reg_sig if CONFIG.get("REGULATION_DIRECTION") == "load_down" else reg_sig
 
 def load_baseline_run(run_id):
     """Load a completed B1 run and validate the fleet/time/capacity contract."""
@@ -1146,8 +1243,12 @@ def _estimate_hvac_capacity_kw(home, equipment, settings, heating):
     high = settings.get("HVAC_MAX_TEMPERATURE_C", np.inf)
     load_sp, shed_sp = np.clip([load_sp, shed_sp], low, high)
     direction = 1 if heating else -1
-    turn_on = load_sp - direction * load_db * (1 - offset)
-    turn_off = shed_sp + direction * shed_db * offset
+    if getattr(equipment, "use_ideal_capacity", False):
+        # OCHRE's modulating capacity solver targets the setpoint directly.
+        turn_on, turn_off = load_sp, shed_sp
+    else:
+        turn_on = load_sp - direction * load_db * (1 - offset)
+        turn_off = shed_sp + direction * shed_db * offset
     power = max(0.0, power)
     up = 0.0
     capacity = _capacity_number(getattr(equipment, "capacity_max", None))
@@ -1282,17 +1383,6 @@ def _run_regulation(run_dir, manifest, run_id, sine_freq, signal_override, track
         if key in manifest_baseline["configuration"]:
             CONFIG[key] = manifest_baseline["configuration"][key]
     baseline_summary = manifest_baseline["summary"]
-    up_cap, down_cap = dispatch_capacities(baseline_cap_csv, baseline_summary, CONFIG)
-    fraction = float(CONFIG.get("REGULATION_CAPACITY_FRACTION", 1.0))
-    if not np.isfinite(fraction) or not 0 < fraction <= 1:
-        raise ValueError("REGULATION_CAPACITY_FRACTION must be in (0, 1]")
-    requested_mode = CONFIG.get("REGULATION_CAPACITY_MODE", "asymmetric")
-    mode, up_cap, down_cap = resolve_capacity_mode(requested_mode, up_cap, down_cap)
-    manifest["requested_regulation_capacity_mode"] = requested_mode
-    manifest["regulation_capacity_mode"] = mode
-    up_cap *= fraction
-    down_cap *= fraction
-    manifest["regulation_capacity_fraction"] = fraction
     baseline_power = baseline_csv.groupby("Time")["Total Electric Power (kW)"].sum()
 
     baseline_participating_power = baseline_csv.groupby("Time")[
@@ -1313,7 +1403,13 @@ def _run_regulation(run_dir, manifest, run_id, sine_freq, signal_override, track
     )
     
     output_times = regulation_window(baseline_cap_csv["Time"], CONFIG)
-    signal = load_reg_sig(CONFIG, sine_freq) if signal_override is None else signal_override
+    if signal_override is None:
+        signal = load_reg_sig(CONFIG, sine_freq, output_times[0])
+        manifest["sine_phase_origin"] = str(output_times[0])
+    else:
+        signal = signal_override
+        if "ace" in signal.attrs:
+            manifest["ace"] = signal.attrs["ace"]
     signal = signal.copy()
     signal.index = pd.to_datetime(signal.index, errors="raise")
     if signal.index.hasnans or not signal.index.is_unique:
@@ -1335,14 +1431,37 @@ def _run_regulation(run_dir, manifest, run_id, sine_freq, signal_override, track
         signal = signal.clip(upper=0.0)
     elif direction != "both":
         raise ValueError("REGULATION_DIRECTION must be load_up, load_down, or both")
+    sizing = CONFIG
+    if CONFIG.get("DEVICE_TYPE") == "ERWH" and "ERWH_ENERGY_LIMITS_KW" not in CONFIG:
+        # Standalone B2 calls size a single trace. F1 already sizes the full sweep.
+        sizing = dict(CONFIG, SIZE_CAPACITY_FOR_REGULATION_WINDOW=True,
+                      REGULATION_START_TIME=output_times[0].strftime("%H:%M"),
+                      REGULATION_DURATION_MINUTES=len(output_times) * CONFIG["t_res"])
+        sizing["ERWH_INSTANTANEOUS_KW"] = dispatch_capacities(baseline_cap_csv, baseline_summary, sizing)
+        sizing["ERWH_ENERGY_LIMITS_KW"] = erwh_energy_limits(sizing, baseline_cap_csv, [signal])
+    up_cap, down_cap = dispatch_capacities(baseline_cap_csv, baseline_summary, sizing)
+    fraction = float(CONFIG.get("REGULATION_CAPACITY_FRACTION", 1.0))
+    if not np.isfinite(fraction) or not 0 < fraction <= 1:
+        raise ValueError("REGULATION_CAPACITY_FRACTION must be in (0, 1]")
+    requested_mode = CONFIG.get("REGULATION_CAPACITY_MODE", "asymmetric")
+    mode, up_cap, down_cap = resolve_capacity_mode(requested_mode, up_cap, down_cap)
+    manifest["requested_regulation_capacity_mode"] = requested_mode
+    manifest["regulation_capacity_mode"] = mode
+    up_cap *= fraction
+    down_cap *= fraction
+    manifest["regulation_capacity_fraction"] = fraction
     manifest["regulation_direction"] = direction
     manifest["regulation_start"] = str(output_times[0])
     manifest["regulation_end_exclusive"] = str(
         output_times[-1] + pd.Timedelta(minutes=CONFIG["t_res"]))
     manifest["baseline_run_id"] = manifest_baseline["run_id"]
     manifest["capacity_basis"] = "B1 reliable instantaneous LU/S capacity quantile; positive means increased consumption"
-    if CONFIG.get("SIZE_CAPACITY_FOR_REGULATION_WINDOW", False):
+    if sizing.get("SIZE_CAPACITY_FOR_REGULATION_WINDOW", False):
         manifest["capacity_basis"] += "; calculated over the configured regulation window"
+        if "ERWH_ENERGY_LIMITS_KW" in sizing:
+            manifest["capacity_basis"] += "; limited by ERWH node reserves and cumulative directional requests"
+            manifest["erwh_instantaneous_kw_dec_inc"] = sizing.get("ERWH_INSTANTANEOUS_KW")
+            manifest["erwh_energy_limits_kw_dec_inc"] = sizing["ERWH_ENERGY_LIMITS_KW"]
     manifest["up_regulation_capacity_kw"] = up_cap
     manifest["down_regulation_capacity_kw"] = down_cap
     # Reusing capacity requires the same physical simulation and control settings.
@@ -1483,6 +1602,7 @@ def _run_regulation(run_dir, manifest, run_id, sine_freq, signal_override, track
                     home["continuous_power_kw"] = {}
                     home["regulation_signal_slope"] = 0.0
             if reporting:
+                reserve = common.erwh_fleet_reserve(fleet_data, "controlled", CONFIG)
                 current_signal = _normalise_reg_signal(signal.loc[sim_time])
 
                 # Update the signal slope every simulation step.
@@ -1581,6 +1701,7 @@ def _run_regulation(run_dir, manifest, run_id, sine_freq, signal_override, track
                 actual_energy_kwh += previous_actual * CONFIG["t_res"] / 60
                 row["Cumulative Target Energy (kWh)"] = target_energy_kwh
                 row["Cumulative Actual Delta Energy (kWh)"] = actual_energy_kwh
+                row.update(reserve)
                 row["Dispatch Update"] = dispatch_due
                 row.update({key: value for key, value in dispatch.items() if key != "actions"})
                 rows.append(row)

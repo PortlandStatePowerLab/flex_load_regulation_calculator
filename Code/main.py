@@ -161,7 +161,11 @@ def read_regulation_start_time(value):
     raise ValueError("'Python Values'!C4 must contain a clock time on a whole minute, such as 17:00.")
 
 
-def read_regulation_frequencies(pyvals_sheet):
+class RegulationPeriodTooShort(ValueError):
+    pass
+
+
+def read_regulation_frequencies(pyvals_sheet, *, slots=None):
     """Read sine-wave periods in minutes and return frequencies in hertz."""
     frequencies = []
     for row in range(17, 20):
@@ -185,7 +189,16 @@ def read_regulation_frequencies(pyvals_sheet):
         frequency = number / 1_000_000 if legacy_frequency else (1 / 60) / number
         if not math.isfinite(frequency) or frequency <= 0:
             raise ValueError(f"'Python Values'!{address} contains a {units} outside the supported range.")
+        # F1 requires more than two samples per cycle at its one-minute time step.
+        if frequency >= 0.5 / 60:
+            period = (1 / 60) / frequency
+            raise RegulationPeriodTooShort(
+                f"Period {row - 16} is {period:g} minutes. "
+                "Enter a period longer than 2 minutes, or leave it blank or enter 0 to skip it."
+            )
         frequencies.append(frequency)
+        if slots is not None:
+            slots.append(row - 17)
     return frequencies
 
 
@@ -275,32 +288,83 @@ def read_Excel(pyvals_sheet, *, ace_file=None):
     }
 
     if ace_file is None:
-        params["regulation_frequencies_hz"] = read_regulation_frequencies(pyvals_sheet)
+        slots = []
+        params["regulation_frequencies_hz"] = read_regulation_frequencies(pyvals_sheet, slots=slots)
+        params["period_slots"] = slots
 
     return params
 
 
 
-def write_Excel(calc_sheet, results):
+def period_rows(runs):
+    rows = []
+    for run in runs:
+        if "period_minutes" not in run:
+            continue
+        period = run["period_minutes"]
+        label = "Recorded ACE" if period is None else f"{period:g} min"
+        score = run["performance_score"]
+        if score is not None:
+            label += " - Pass" if score >= 0.75 else " - Below 0.75"
+        rows.append([label, score if score is not None else "Unavailable",
+                     run.get("active_tracking_score")])
+    return rows
+
+
+def write_Excel(calc_sheet, results, *, period_slots=None):
     calc_sheet.range("M29:N30").value = [
         ["Regulation Capacity (DEC) (kW/device)", results["up_regulation_capacity_kw_per_device"]],
         ["Regulation Capacity (INC) (kW/device)", results["down_regulation_capacity_kw_per_device"]],
     ]
     calc_sheet.range("E16").value = results["output_folder"] #output folder
-    calc_sheet.range("N31").value = results["performance_score"]
+    runs = results.get("frequency_sweep", [results])
+    scores = (run["performance_score"] for run in runs if run["performance_score"] is not None)
+    calc_sheet.range("N31").value = max(scores, default=None)
+    # Preserve skipped input positions and clear stale scores on every run.
+    values = [[None], [None], [None]]
+    if "frequency_sweep" in results:
+        slots = range(3) if period_slots is None else period_slots
+        for slot, run in zip(slots, runs):
+            values[slot][0] = run["performance_score"]
+    calc_sheet.range("K39:K41").value = values
+    rows = period_rows(runs)
+    # calc_sheet.range("M50:O53").clear_contents()
+    # if rows:
+    #     header = calc_sheet.range("M50:O50")
+    #     header.value = [["Signal / result at 0.75", "Performance score", "Active"]]
+    #     header.color = (30, 72, 92)
+    #     header.font.color = (255, 255, 255)
+    #     header.font.bold = True
+    #     calc_sheet.range("M51").value = rows
+    #     calc_sheet.range("N51:O53").number_format = "0.0000"
 
     plot_name = "OCHRE_Normalized_Regulation_Plot"
-    plot_path = results["regulation_plot_path"]
-    if plot_path is not None:
-        anchor = calc_sheet.range("R2")
+    plot_paths = [
+        run["regulation_plot_path"]
+        for run in runs
+        if run["regulation_plot_path"] is not None
+    ]
+    picture_names = [
+        plot_name if index == 1 else f"{plot_name}_{index}"
+        for index in range(1, len(plot_paths) + 1)
+    ]
+
+    for picture in list(calc_sheet.pictures):
+        name = picture.name
+        if name == plot_name or name.startswith(f"{plot_name}_"):
+            if name not in picture_names:
+                picture.delete()
+
+    anchor = calc_sheet.range("R2")
+    top = anchor.top
+    for name, path in zip(picture_names, plot_paths):
         picture = calc_sheet.pictures.add(
-            plot_path, name=plot_name, update=True, anchor=anchor, width=504,
+            path, name=name, update=True, left=anchor.left, top=top, width=504,
         )
-        # xlwings preserves the old position on update. Reset it to R2.
+        # xlwings preserves the old position on update.
         picture.left = anchor.left
-        picture.top = anchor.top
-    elif plot_name in calc_sheet.pictures:
-        calc_sheet.pictures[plot_name].delete()
+        picture.top = top
+        top += picture.height + 12
 
 
 def choose_ace_file():
@@ -336,6 +400,18 @@ def choose_ace_file():
         if start is None:
             return None
         arguments = ["--ace-file", path]
+        file_scale = messagebox.askyesnocancel(
+            "ACE scaling for MW data",
+            "Use the same scale across different time windows?\n\n"
+            "Yes: Divide by the largest absolute ACE in the entire file.\n"
+            "No: Divide by the peak in this replay window only.\n"
+            "Per-unit data stays unchanged.",
+            default=messagebox.NO, parent=dialog,
+        )
+        if file_scale is None:
+            return None
+        if file_scale:
+            arguments.extend(["--ace-scale", "file"])
         if start.strip():
             arguments.extend(["--ace-start", start.strip()])
         return arguments
@@ -353,6 +429,7 @@ def main(*, launcher_path=__file__, home_count=None, home_initialization_limit=N
     parser.add_argument("--ace-file", "--ace-csv", type=lambda path: str(Path(path).resolve()),
                         help="Use recorded ACE from a CSV or Excel workbook")
     parser.add_argument("--ace-start", help="Historical start timestamp within the selected ACE file")
+    parser.add_argument("--ace-scale", choices=("window", "file"))
     parser.add_argument(
         "--regulation-direction", choices=("load_up", "load_down", "both"),
         help="Override the workbook direction. Defaults to both when no direction is supplied.",
@@ -408,27 +485,44 @@ def main(*, launcher_path=__file__, home_count=None, home_initialization_limit=N
             command.extend(["--ace-file", args.ace_file])
         if args.ace_start:
             command.extend(["--ace-start", args.ace_start])
+        if args.ace_scale:
+            command.extend(["--ace-scale", args.ace_scale])
         if args.regulation_direction is not None:
             command.extend(["--regulation-direction", args.regulation_direction])
         if args.show_plots:
             command.append("--show-plots")
-        subprocess.run(command, check=True, cwd=setup_env.PROJECT_FOLDER)
+        completed = subprocess.run(command, cwd=setup_env.PROJECT_FOLDER)
+        if completed.returncode:
+            raise SystemExit(completed.returncode)
         return
 
-    results_folder = setup_env.resolve_results_folder(args.output_folder)
     params = json.loads(args.params) if args.params else None
     if args.workbook:
         import xlwings as xw
         wb = xw.Book(args.workbook)
-        params = read_Excel(wb.sheets("Python Values"), ace_file=args.ace_file)
+        try:
+            params = read_Excel(wb.sheets("Python Values"), ace_file=args.ace_file)
+        except RegulationPeriodTooShort as exc:
+            from tkinter import Tk, messagebox
 
+            dialog = Tk()
+            dialog.withdraw()
+            dialog.attributes("-topmost", True)
+            try:
+                messagebox.showwarning("Regulation period too short", str(exc), parent=dialog)
+            finally:
+                dialog.destroy()
+            raise SystemExit(3) from None
 
+    results_folder = setup_env.resolve_results_folder(args.output_folder)
     if params is None:
         parser.error("Supply --workbook or --params for F1 simulation parameters.")
     if args.ace_file:
         params["ace_file"] = args.ace_file
     if args.ace_start:
         params["ace_start"] = args.ace_start
+    if args.ace_scale:
+        params["ace_scale"] = args.ace_scale
     if args.regulation_direction is not None:
         params["regulation_direction"] = args.regulation_direction
     if home_count is not None:
@@ -446,7 +540,7 @@ def main(*, launcher_path=__file__, home_count=None, home_initialization_limit=N
             raise RuntimeError("F1 did not produce completed results; Excel was not updated.")
         results = json.loads(results_file.read_text(encoding="utf-8"))
     if args.workbook:
-        write_Excel(wb.sheets("Calculator"), results)
+        write_Excel(wb.sheets("Calculator"), results, period_slots=params.get("period_slots"))
     print(json.dumps(results), flush=True)
     return results
 

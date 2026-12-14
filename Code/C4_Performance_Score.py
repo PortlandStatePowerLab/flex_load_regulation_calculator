@@ -3,8 +3,8 @@ Author: Alex Wardwell
 Created: 8/17/26
 
 Calculates performance score describing how well a flex load can follow a regulation signal.
-Adapted from HPWH_C4.py; retains its PJM-style scoring algorithm and configured
-30-minute window. This is a research metric, not official PJM market scoring.
+Adapted from HPWH_C4.py; uses a PJM-style score with a 30-minute lookback
+and a common comparison interval for candidate delays. This is a research metric, not official PJM market scoring.
 Reads B2 regulation_tracking.csv; writes summaries under the run's Ready_data.
 Run directly for the latest completed pair or pass --run-dir / --run-id.
 
@@ -33,7 +33,11 @@ import argparse
 
 SCORING_WINDOW_MINUTES = 5.0 * 6.0
 MAX_TIMESTEP_MINUTES = 1.0
-MIN_CONTIGUOUS_MINUTES = 15.0
+
+
+
+class ScoreUnavailable(ValueError):
+    """The run produced tracking data without enough information to score it."""
 
 
 # ---------------------------------------------------------------------------
@@ -127,101 +131,57 @@ def load_vpp_data(path):
         )
 
     duration_minutes = (df["Time"].iloc[-1] - df["Time"].iloc[0]).total_seconds() / 60.0
-    if duration_minutes < MIN_CONTIGUOUS_MINUTES:
-        raise ValueError(
+    if duration_minutes < SCORING_WINDOW_MINUTES:
+        raise ScoreUnavailable(
             f"VPP log spans only {duration_minutes:g} minutes. At least "
-            f"{MIN_CONTIGUOUS_MINUTES:g} contiguous minutes are required."
+            f"{SCORING_WINDOW_MINUTES:g} contiguous minutes between the first and last "
+            "samples are required for scoring."
         )
 
     return df, float(timestep_minutes)
 
 
-def _slope_correlation_score(pair, t_res):
-    """Return the documented low-variation slope fallback on a 0-to-1 scale."""
-    elapsed_minutes = np.arange(len(pair), dtype=float) * t_res
-    target_values = pair["target"].to_numpy(dtype=float)
-    actual_values = pair["actual"].to_numpy(dtype=float)
-
-    # Normalize both slopes to the target's kW scale so their difference is
-    # dimensionless and comparable between fleets of different sizes.
-    scale_kw = max(float(np.max(np.abs(target_values))), 1.0)
-    target_slope = np.polyfit(elapsed_minutes, target_values / scale_kw, 1)[0]
-    actual_slope = np.polyfit(elapsed_minutes, actual_values / scale_kw, 1)[0]
-    return float(np.clip(1.0 - abs(target_slope - actual_slope), 0.0, 1.0))
+def _tracking_correlation(request, response):
+    """Use relative level agreement when Pearson correlation is undefined."""
+    peak = np.max(np.abs(request))
+    if np.std(request) <= max(1e-9, peak * 1e-6):
+        error = np.mean(np.abs(request - response))
+        if peak <= 1e-9:
+            return float(error <= 1e-9)
+        return float(np.clip(1 - error / peak, 0, 1))
+    if np.std(response) <= 1e-12:
+        return 0.0
+    return float(np.corrcoef(request, response)[0, 1])
 
 
 def pjm_delay_corr(target, actual, timestamp, t_res):
-    """
-    Calculate delay and correlation scores for the trailing configured scoring window
-    ending at `timestamp`.
+    """Compare lags on identical response timestamps on C4's validated regular grid."""
+    steps = int(round(SCORING_WINDOW_MINUTES / t_res))
+    end = target.index.searchsorted(pd.Timestamp(timestamp), side="right")
+    if end <= steps:
+        return dict.fromkeys(("delay_min", "corr_score", "delay_score", "selection_score"), np.nan)
 
-    Parameters
-    ----------
-    target : pd.Series
-        Target Delta (kW), indexed by timestamp.
-    actual : pd.Series
-        Actual Fleet Delta (kW), indexed by timestamp.
-    timestamp : pd.Timestamp
-        End of the scoring window.
-    t_res : float
-        Data timestep in minutes.
-    """
-    candidates = []
-
-    target = target.sort_index()
-    actual = actual.sort_index()
-
-    window_end = pd.Timestamp(timestamp)
-    window_start = window_end - pd.Timedelta(minutes=SCORING_WINDOW_MINUTES)
-
-    delay_steps = int(round(SCORING_WINDOW_MINUTES / t_res))
-    delay_minutes = np.arange(delay_steps + 1, dtype=float) * t_res
-    minimum_samples = delay_steps + 1
-    window_actual = actual.loc[window_start:window_end].rename("actual")
-
-    for delay_min in delay_minutes:
-        shifted_target = target.rename("target").copy()
-        shifted_target.index = shifted_target.index + pd.Timedelta(minutes=float(delay_min))
-        shifted_target = shifted_target.loc[window_start:window_end]
-        pair = pd.concat([shifted_target, window_actual], axis=1).dropna()
-
-        if len(pair) < minimum_samples:
-            corr = np.nan
-        else:
-            target_scale = max(float(pair["target"].abs().max()), 1.0)
-            flat_threshold = max(1e-9, target_scale * 1e-6)
-            if pair["target"].std() <= flat_threshold:
-                corr = _slope_correlation_score(pair, t_res)
-            elif pair["actual"].std() <= 1e-12:
-                # A varying request and constant response have no useful
-                # correlation and must not disappear from the average.
-                corr = 0.0
-            else:
-                corr = pair["target"].corr(pair["actual"])
-
-        delay_score = abs(
-            (delay_min - SCORING_WINDOW_MINUTES) / SCORING_WINDOW_MINUTES
-        )
-
-        if np.isfinite(corr):
-            candidates.append(
-                {
-                    "delay_min": float(delay_min),
-                    "corr_score": float(corr),
-                    "delay_score": float(delay_score),
-                    "selection_score": float(corr + delay_score),
-                }
-            )
-
-    if not candidates:
-        return {
-            "delay_min": np.nan,
-            "corr_score": np.nan,
-            "delay_score": np.nan,
-            "selection_score": np.nan,
-        }
-
-    return max(candidates, key=lambda x: x["selection_score"])
+    # Reserve at least half a window for comparison during startup. As history
+    # grows, expand both the lag search and overlap to a full window each.
+    max_lag = min(steps, (end - 1) // 2)
+    start = max(max_lag, end - steps - 1)
+    request = target.to_numpy(dtype=float)
+    response = actual.reindex(target.index[start:end]).to_numpy(dtype=float)
+    # A flat response has no timing information. Searching earlier idle
+    # requests could otherwise award full correlation for missing a step.
+    if np.std(response) <= 1e-12:
+        max_lag = 0
+    best = None
+    for lag in range(max_lag + 1):
+        corr = _tracking_correlation(request[start-lag:end-lag], response)
+        # Choose the earliest peak for periodic signals. Apply the delay penalty
+        # only after estimating lag so it cannot bias the estimate toward zero.
+        if np.isfinite(corr) and (best is None or corr > best["corr_score"] + 1e-12):
+            best = {"delay_min": lag * t_res, "corr_score": corr,
+                    "delay_score": 1 - lag / steps, "selection_score": corr}
+    if best is None:
+        raise ScoreUnavailable("No finite correlation for the comparison interval.")
+    return best
 
 
 def pjm_precision(target, actual, up_reg_cap_kw, dwn_reg_cap_kw):
@@ -266,7 +226,21 @@ def pjm_precision(target, actual, up_reg_cap_kw, dwn_reg_cap_kw):
     return float(np.clip(1.0 - normalized_error.mean(), 0.0, 1.0))
 
 
-def main(run_dir=None, run_id=None):
+def active_tracking(target, actual):
+    """Measure error relative to requested magnitude, excluding idle samples."""
+    active = target.abs() > 1e-9
+    requested = target[active]
+    error = (requested - actual[active]).abs()
+    return {
+        "active_samples": int(active.sum()),
+        "active_tracking_score": (
+            float(np.clip(1 - error.sum() / requested.abs().sum(), 0, 1))
+            if active.any() else None
+        ),
+    }
+
+
+def main(run_dir=None, run_id=None, *, diagnostics=None):
     run_dir = resolve_run(RUN_DIR if run_dir is None and run_id is None else run_dir, run_id)
     vpp_path = run_dir / "regulation_tracking.csv"
     df, t_res = load_vpp_data(vpp_path)
@@ -294,16 +268,13 @@ def main(run_dir=None, run_id=None):
             )
 
     delay_corr_df = pd.DataFrame(delay_corr, index=target.index)
-    hourly_scores = []
-    hourly_components = []
     hourly_rows = []
 
-    for hour, hour_data in indexed.groupby(pd.Grouper(freq="h")):
+    # Anchor reporting blocks to the regulation start. An otherwise identical
+    # run should not lose its score just because it crosses a clock hour.
+    hourly = pd.Grouper(freq="h", origin=indexed.index[0])
+    for hour, hour_data in indexed.groupby(hourly):
         if hour_data.empty:
-            continue
-
-        hour_span = (hour_data.index[-1] - hour_data.index[0]).total_seconds() / 60.0
-        if hour_span < MIN_CONTIGUOUS_MINUTES:
             continue
 
         hour_delay_corr = delay_corr_df.loc[hour_data.index]
@@ -318,47 +289,55 @@ def main(run_dir=None, run_id=None):
 
         components = np.array([avg_corr, avg_delay, precision], dtype=float)
         if np.isfinite(components).all():
-            hourly_scores.append(float(components.mean()))
-            hourly_components.append(components)
             hourly_rows.append({"Time": hour, "Correlation": avg_corr,
                                 "Delay": avg_delay, "Precision": precision,
                                 "Performance": float(components.mean())})
 
-    if not hourly_scores:
-        raise ValueError(
+    if not hourly_rows:
+        raise ScoreUnavailable(
             "VPP log did not contain an hour with enough valid data to calculate all "
             "three performance components."
         )
 
-    mean_components = np.mean(np.vstack(hourly_components), axis=0)
+    # Uniform sampling gives each minute equal weight. Compute precision once
+    # across the run so clipping hourly errors cannot change the overall score.
+    mean_components = np.array([
+        delay_corr_df["corr_score"].mean(),
+        delay_corr_df["delay_score"].mean(),
+        pjm_precision(target, actual, indexed["Up Regulation Capacity (kW)"],
+                      indexed["Down Regulation Capacity (kW)"]),
+    ])
+    straight_corr = target.corr(actual) if target.nunique() > 1 and actual.nunique() > 1 else None
     print(
         "PJM-style components: "
         f"correlation={mean_components[0]:.6f}, "
         f"delay={mean_components[1]:.6f}, "
         f"precision={mean_components[2]:.6f}",
-        f"correlation (straight)={target.corr(actual)}",
+        f"correlation (straight)={straight_corr if straight_corr is not None else 'unavailable'}",
         flush=True,
     )
 
-    score = float(np.mean(hourly_scores))
+    score = float(mean_components.mean())
     output_dir = run_dir / "Ready_data"
     output_dir.mkdir(exist_ok=True)
     delay_corr_df.rename_axis("Time").to_csv(output_dir / "C4_delay_correlation.csv")
     pd.DataFrame(hourly_rows).to_csv(output_dir / "C4_hourly_scores.csv", index=False)
-    straight_corr = target.corr(actual)
     summary = {
+        **active_tracking(target, actual),
         "run_id": run_dir.name, "performance_score": score,
         "correlation_score": float(mean_components[0]),
         "delay_score": float(mean_components[1]),
         "precision_score": float(mean_components[2]),
-        "zero_lag_correlation": float(straight_corr) if np.isfinite(straight_corr) else None,
+        "zero_lag_correlation": straight_corr,
         "scoring_window_minutes": SCORING_WINDOW_MINUTES,
         "zero_capacity_precision_policy": "zero error if matched within 1e-9 kW; full error otherwise",
-        "timestep_minutes": t_res, "hours_scored": len(hourly_scores),
-        "method": "PJM-style; retained HPWH C4 algorithm, not official market scoring",
+        "timestep_minutes": t_res, "hours_scored": len(hourly_rows),
+        "method": "PJM-style; sample-weighted C4 with common-overlap peak correlation, not official market scoring",
     }
     (output_dir / "C4_performance_summary.json").write_text(
         json.dumps(summary, indent=2, allow_nan=False), encoding="utf-8")
+    if diagnostics is not None:
+        diagnostics.update(summary)
     print(f"Performance results saved to: {output_dir}")
     return score
 

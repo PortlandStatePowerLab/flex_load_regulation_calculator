@@ -7,6 +7,7 @@ import sys
 import threading
 import queue
 import re
+import os
 from tkinter.scrolledtext import ScrolledText
 
 
@@ -22,6 +23,52 @@ OVERALL_PROGRESS_RANGES = {
     "C1 preparing data tables": (90, 94),
     "C4 calculating delay and correlation": (96, 99),
 }
+
+
+def scale_period_progress(percent, index, count):
+    return 45 + (55 * index + percent - 45) / count
+
+
+def windows_job(process):
+    """Keep a handle to the simulation process tree for Stop Simulation."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    signatures = {
+        "CreateJobObjectW": ([wintypes.LPVOID, wintypes.LPCWSTR], wintypes.HANDLE),
+        "OpenProcess": ([wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+        "AssignProcessToJobObject": ([wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+        "TerminateJobObject": ([wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+        "CloseHandle": ([wintypes.HANDLE], wintypes.BOOL),
+    }
+    for name, (arguments, result) in signatures.items():
+        function = getattr(kernel, name)
+        function.argtypes = arguments
+        function.restype = result
+
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        child = kernel.OpenProcess(0x0100 | 0x0001, False, process.pid)
+        if not child:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not kernel.AssignProcessToJobObject(job, child):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.CloseHandle(child)
+    except OSError:
+        kernel.CloseHandle(job)
+        raise
+
+    def terminate():
+        if not kernel.TerminateJobObject(job, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    return terminate, lambda: kernel.CloseHandle(job)
 
 
 def pin_to_top(root, on_top):
@@ -69,6 +116,9 @@ def make_monitor(cmd_list):
     overall_progress = tk.DoubleVar(root)
     overall_text = tk.StringVar(root, value="Overall simulation · 0% · ETR estimating...")
     overall_started = None
+    period_index = 0
+    period_count = 1
+    period_label = None
     on_top = tk.BooleanVar(root)
     show_output = tk.BooleanVar(root, value=False)
 
@@ -80,6 +130,8 @@ def make_monitor(cmd_list):
 
     stop_requested = False
     stop_process = None
+    terminate_tree = close_job = None
+    notices = []
 
     progress_pattern = re.compile(
         r"^(?P<description>.+):\s*\d+(?:\.\d+)?%\|[^|]*\|\s*"
@@ -104,18 +156,16 @@ def make_monitor(cmd_list):
             return
 
         try:
-            stop_process = subprocess.Popen(
-                [
-                    "taskkill",
-                    "/PID", str(sim.pid),
-                    "/T",
-                    "/F",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        except OSError as error:
+            if terminate_tree is not None:
+                terminate_tree()
+            else:
+                stop_process = subprocess.Popen(
+                    ["taskkill", "/PID", str(sim.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+        except (OSError, AttributeError) as error:
             messagebox.showerror(
                 "Unable to stop",
                 str(error),
@@ -154,7 +204,7 @@ def make_monitor(cmd_list):
     
         return_code = sim.poll()
 
-        if return_code is None:
+        if return_code is None or reader.is_alive() or not queueue.empty():
             root.after(100, check_sim)
             return
 
@@ -168,8 +218,21 @@ def make_monitor(cmd_list):
             overall_text.set(f"Overall simulation · {int(overall_progress.get())}% · Stopped")
             return
 
+        if return_code == 3:
+            status.set("Regulation period too short - you can close this window")
+            overall_text.set("Simulation stopped before starting")
+            time_remaining.set("Time remaining: stopped")
+            return
+
         if return_code == 0:
             overall_progress.set(100)
+            if notices:
+                overall_text.set("Run finished with notices")
+                status.set("Finished with notices - you can close this window")
+                show_output.set(True)
+                toggle_output()
+                messagebox.showwarning("Simulation notices", "\n\n".join(dict.fromkeys(notices)), parent=root)
+                return
             overall_text.set("Overall simulation · 100% · Complete")
             status.set("Finished - you can close this window")
             messagebox.showinfo(
@@ -191,7 +254,7 @@ def make_monitor(cmd_list):
             )
 
     def update_output():
-        nonlocal overall_started
+        nonlocal overall_started, period_index, period_count, period_label
         for _ in range(100):
             try:
                 message = queueue.get_nowait()
@@ -199,6 +262,12 @@ def make_monitor(cmd_list):
                 break
 
             output_text.configure(state="normal")
+            if message.startswith("OCHRE_NOTICE|"):
+                message = message.split("|", 1)[1]
+                notices.append(message)
+                if len(notices) == 1 and not show_output.get():
+                    show_output.set(True)
+                    toggle_output()
             output_text.insert("end", message + "\n")
             output_text.see("end")
             output_text.configure(state="disabled")
@@ -210,6 +279,16 @@ def make_monitor(cmd_list):
                         overall_started = time.monotonic()
                     set_overall(int(percent))
                     status.set(stage)
+                    progress.set(0)
+                    time_remaining.set("Time remaining: estimating...")
+                continue
+
+            if message.startswith("OCHRE_PERIOD|"):
+                if sim_running and not stop_requested:
+                    _, index, count, percent, period_label, stage = message.split("|", 5)
+                    period_index, period_count = int(index), int(count)
+                    set_overall(scale_period_progress(int(percent), period_index, period_count))
+                    status.set(f"{stage} ({period_label})")
                     progress.set(0)
                     time_remaining.set("Time remaining: estimating...")
                 continue
@@ -235,11 +314,17 @@ def make_monitor(cmd_list):
                     bounds = OVERALL_PROGRESS_RANGES.get(description)
                     if overall_started is not None and bounds is not None:
                         start, end = bounds
-                        set_overall(start + (end - start) * fraction)
+                        percent = start + (end - start) * fraction
+                        if period_label is not None:
+                            percent = scale_period_progress(percent, period_index, period_count)
+                        set_overall(percent)
 
                 time_remaining.set(f"Time remaining: {remaining}")
 
-                status.set(f"{description}: {completed}/{total}")
+                stage_status = f"{description}: {completed}/{total}"
+                if period_label is not None:
+                    stage_status += f" ({period_label})"
+                status.set(stage_status)
 
         root.after(100, update_output)
     # def update():
@@ -362,7 +447,23 @@ def make_monitor(cmd_list):
     # root.after(3000, finish_test)
 
     try:
-        sim = subprocess.Popen(cmd_list, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if os.name == "nt":
+            # Use the base executable for the gate. A Windows venv redirector
+            # can start its interpreter before we assign the redirector to the job.
+            # The gate then holds the actual launcher until job assignment.
+            gate = "import subprocess, sys; sys.stdin.buffer.read(1); sys.exit(subprocess.call(sys.argv[1:]))"
+            sim = subprocess.Popen(
+                [sys._base_executable, "-u", "-c", gate, *cmd_list],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            try:
+                terminate_tree, close_job = windows_job(sim)
+            except OSError as error:
+                queueue.put(f"Windows job unavailable for Stop Simulation: {error}")
+            finally:
+                sim.stdin.close()
+        else:
+            sim = subprocess.Popen(cmd_list, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError as e:
         status.set(f"Error starting simulation: {e}")
         sim_running = False
@@ -378,7 +479,11 @@ def make_monitor(cmd_list):
 
     update_output()
 
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        if close_job is not None:
+            close_job()
 
 
 def main():

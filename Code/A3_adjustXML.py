@@ -6,6 +6,7 @@ Adjusts HPWH, ERWH, HVAC, Dryer, EV properties in the XML file that OCHRE will r
 Converts all devices in the homes to the devices specified
 """
 
+import os
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -21,16 +22,18 @@ from tqdm import tqdm
 # DIRECTORY SETUP
 # ---------------------------------------------------------
 SCRIPT_DIR = Path(__file__).resolve().parent
-FL_DIR = SCRIPT_DIR.parent.parent 
-WORKING_DIR = FL_DIR.parent
+PROJECT_DIR = SCRIPT_DIR.parent
+INPUT_DIR = PROJECT_DIR / "All Portland Input Files"
+OUTPUT_DIR = PROJECT_DIR / "Combo Regulation All Input Files"
+METADATA_DIR = PROJECT_DIR / "Metadata" / "OR_upgrade0.csv"
 
-INPUT_DIR = SCRIPT_DIR.parent / "All Portland Input Files"
-OUTPUT_DIR = SCRIPT_DIR.parent / "Combo Regulation All Input Files"
 
-METADATA_DIR = FL_DIR / "Metadata" / "OR_upgrade0.csv"
-# Load metadata once globally
-# metadata_df = pd.read_csv(METADATA_DIR, low_memory=False)
-# print(metadata_df)
+def project_path(path):
+    """Resolve a calculator path relative to the project and reject escapes."""
+    path = (PROJECT_DIR / path).resolve()
+    if not path.is_relative_to(PROJECT_DIR):
+        raise ValueError(f"Path must stay inside {PROJECT_DIR.name}: {path}")
+    return path
 
 DEVICES = {
     "device_conversion": {
@@ -1036,14 +1039,21 @@ def convert_ev(root, xml_filename, config, metadata_df):
 # ---------------------------------------------------------
 def duplicate_directories(input_dir, output_dir):
     """Safely copies the entire directory structure over."""
-    input_path = Path(input_dir)
-    output_path = Path(output_dir)
+    input_path = project_path(input_dir)
+    output_path = project_path(output_dir)
     
     if not input_path.exists():
         print(f"Error: Could not find input directory at {input_path.resolve()}")
         return False
 
-    # print(f"Copying files from '{input_path.name}' to '{output_path.name}'...")
+    # Check both trees before copying, since copytree follows links by default.
+    for tree in (input_path, output_path):
+        for directory, subdirs, files in os.walk(tree):
+            for name in (*subdirs, *files):
+                entry = Path(directory) / name
+                resolved = project_path(entry)
+                if name in subdirs and resolved != entry:
+                    raise ValueError(f"Linked directories cannot be copied: {entry}")
     if output_path.exists():
         shutil.copytree(input_path, output_path, dirs_exist_ok=True)
     else:
@@ -1453,8 +1463,8 @@ def main(
         device_type, parameters
     )
 
-    input_path = Path(input_dir).resolve()
-    output_path = Path(output_dir).resolve()
+    input_path = project_path(input_dir)
+    output_path = project_path(output_dir)
 
     if not input_path.is_dir():
         raise FileNotFoundError(input_path)
@@ -1475,7 +1485,7 @@ def main(
 
     metadata_df = None
     if device_type == "EV":
-        metadata_df = pd.read_csv(metadata_path, low_memory=False)
+        metadata_df = pd.read_csv(project_path(metadata_path), low_memory=False)
 
     if not duplicate_directories(input_path, output_path):
         raise RuntimeError("Could not copy building input files")

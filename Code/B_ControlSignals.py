@@ -92,6 +92,13 @@ def determine_control(device_modes, home_settings, CONFIG, sim_time):
             minimum = CONFIG.get("HVAC_MIN_TEMPERATURE_C", -math.inf)
             maximum = CONFIG.get("HVAC_MAX_TEMPERATURE_C", math.inf)
             command = ctrl_signal[end_use]
+            if mode == 'NORMAL':
+                load = min(maximum, max(minimum, CONFIG[prefix + '_Tcontrol_LOADC']))
+                shed = min(maximum, max(minimum, CONFIG[prefix + '_Tcontrol_SHEDC']))
+                # If comfort limits collapse the normal setpoint onto a dispatch
+                # setpoint, leave thermostat travel in both directions.
+                if not min(load, shed) < command['Setpoint'] < max(load, shed):
+                    command['Setpoint'] = (load + shed) / 2
             command["Setpoint"] = min(maximum, max(minimum, command["Setpoint"]))
 
     if CONFIG["WH_SIMULATION"] == "ON":

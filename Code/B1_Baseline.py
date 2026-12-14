@@ -411,8 +411,12 @@ def _estimate_hvac_capacity_kw(home, equipment, settings, heating):
     high = settings.get("HVAC_MAX_TEMPERATURE_C", np.inf)
     load_sp, shed_sp = np.clip([load_sp, shed_sp], low, high)
     direction = 1 if heating else -1
-    turn_on = load_sp - direction * load_db * (1 - offset)
-    turn_off = shed_sp + direction * shed_db * offset
+    if getattr(equipment, "use_ideal_capacity", False):
+        # OCHRE's modulating capacity solver targets the setpoint directly.
+        turn_on, turn_off = load_sp, shed_sp
+    else:
+        turn_on = load_sp - direction * load_db * (1 - offset)
+        turn_off = shed_sp + direction * shed_db * offset
     power = max(0.0, power)
     up = 0.0
     capacity = _capacity_number(getattr(equipment, "capacity_max", None))
@@ -641,6 +645,8 @@ def _run_baseline(run_dir, manifest):
         ) as progress,
     ):
         for step, sim_time in enumerate(sim_times, 1):
+            reserve = (common.erwh_fleet_reserve(fleet_data, "base", CONFIG)
+                       if sim_time >= output_times[0] else {})
             results = common.step_fleet(executor, update_home_worker, fleet_data, sim_time)
             for home, result in zip(fleet_data, results):
                 if not result["success"]:
@@ -657,7 +663,7 @@ def _run_baseline(run_dir, manifest):
                 continue
             up, down, details = estimate_baseline_regulation_capacity_kw(fleet_data, return_details=True)
             row = {"Time": sim_time, "Up Capacity (kW)": up,
-                   "Down Capacity (kW)": down, "Homes": len(fleet_data)}
+                   "Down Capacity (kW)": down, "Homes": len(fleet_data), **reserve}
             for device, values in details.items():
                 row[f"{device} Up Capacity (kW)"] = values["up_kw"]
                 row[f"{device} Down Capacity (kW)"] = values["down_kw"]

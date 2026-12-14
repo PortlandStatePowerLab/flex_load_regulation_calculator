@@ -12,6 +12,7 @@ import pandas as pd
 
 import B2_Regulation as regulation
 import B1_Baseline as baseline
+import B_Common as common
 import C1_parse_OCHRE_data_final as c1
 import C4_Performance_Score as c4
 import C5_Normalized_Reg_Plt as c5
@@ -91,8 +92,10 @@ def read_ace_data(path):
     return pd.concat(tables, ignore_index=True)
 
 
-def read_ace_signal(path, output_times, cadence, *, ace_start=None):
+def read_ace_signal(path, output_times, cadence, *, ace_start=None, scale="window"):
     """Resample a historical ACE segment and replay it on the simulation clock."""
+    if scale not in ("window", "file"):
+        raise ValueError("ACE scale must be window or file.")
     frame = read_ace_data(path)
     timestamps = frame["timestamp"].map(str).str.strip()
     date_and_time = (
@@ -129,6 +132,9 @@ def read_ace_signal(path, output_times, cadence, *, ace_start=None):
     final_interval_end = times.searchsorted(last_sample + cadence)
     final_interpolation_point = times[times.searchsorted(last_sample)]
     right = max(final_interval_end, times.searchsorted(final_interpolation_point, side="right"))
+    intervals = np.diff(times.asi8)
+    positive = intervals[intervals > 0]
+    typical = np.median(positive) if positive.size else 0
     times = times[left:right]
     selected_values = values[left:right]
     if times.has_duplicates:
@@ -136,6 +142,15 @@ def read_ace_signal(path, output_times, cadence, *, ace_start=None):
     if not np.isfinite(selected_values).all():
         raise ValueError("The selected ACE interval must contain finite numeric ACE values.")
 
+    gaps = np.diff(times.asi8)
+    large = gaps > 3 * typical
+    metadata = {"source_start": str(source_start), "large_gap_count": int(large.sum())}
+    if large.any():
+        i = int(gaps.argmax())
+        print(f"OCHRE_NOTICE|ACE has {large.sum()} gap(s) longer than three times its usual "
+              f"interval. Largest gap from {times[i]} to {times[i+1]}. "
+              "Missing intervals will be interpolated. Check the source before using results.",
+              flush=True)
     elapsed_seconds = (times - source_start).total_seconds().to_numpy()
     step_seconds = cadence.total_seconds()
     replay_seconds = np.arange(len(output_times)) * step_seconds
@@ -149,16 +164,30 @@ def read_ace_signal(path, output_times, cadence, *, ace_start=None):
     dense = counts > 1
     replay[dense] = totals[dense] / counts[dense]
 
-    if np.any(np.abs(values[np.isfinite(values)]) > 1):
-        peak = np.abs(replay).max()
+    file_peak = float(np.abs(values[np.isfinite(values)]).max())
+    if file_peak > 1:
+        peak = file_peak if scale == "file" else float(np.abs(replay).max())
         if peak > 0:
             replay /= peak
-        scaling = f"MW input, normalized by replay peak absolute ACE of {peak:g} MW"
+        metadata.update(units="MW", scale=scale, peak_mw=peak)
+        scaling = f"MW input, {scale} peak absolute ACE of {peak:g} MW"
     else:
+        metadata.update(units="per unit", scale="unchanged", peak_mw=None)
         scaling = "already normalized input, preserving its amplitude"
     print(f"Replaying {len(replay)} ACE samples from {path}, starting at {source_start}. "
           f"Using {scaling}.", flush=True)
-    return pd.Series(replay, index=output_times)
+    result = pd.Series(replay, index=output_times)
+    result.attrs["ace"] = metadata
+    return result
+
+
+def control_period_warning(frequency_hz, config):
+    interval = config["t_res"] * config.get("CONTROL_INTERVAL_STEPS", 1)
+    period = (1 / 60) / frequency_hz
+    if period <= 2 * interval + 1e-9:
+        return (f"The {period:g}-minute period allows at most two commands per cycle "
+                f"at the effective {interval:g}-minute control interval. Tracking may be poor. "
+                f"Try a period longer than {2 * interval:g} minutes.")
 
 
 @contextmanager
@@ -285,9 +314,46 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
     }
     if is_sweep:
         results["frequency_sweep"] = []
+
+    def notice(message):
+        print(f"OCHRE_NOTICE|{message}", flush=True)
+
     if not ace_file and not frequencies_hz:
-        print("No regulation periods entered. Simulation skipped.")
+        notice("Simulation skipped. Enter at least one regulation period or select recorded ACE.")
         return results
+
+    window_config = common.load_configuration(season, weekday, output_folder)
+    window_config["REGULATION_START_TIME"] = regulation_start_time
+    window_config["REGULATION_DURATION_MINUTES"] = regulation_duration_minutes
+    cadence = pd.Timedelta(minutes=window_config["t_res"])
+    start = pd.Timestamp(window_config["Start"])
+    reporting_times = pd.date_range(
+        start + pd.Timedelta(days=1),
+        start + pd.Timedelta(days=window_config["Duration"]),
+        freq=cadence, inclusive="left",
+    )
+    output_times = regulation.regulation_window(reporting_times, window_config)
+    min_span = pd.Timedelta(minutes=c4.SCORING_WINDOW_MINUTES)
+    can_score = output_times[-1] - output_times[0] >= min_span
+    if not can_score:
+        minimum_duration = (min_span + cadence) / pd.Timedelta(minutes=1)
+        notice(f"Performance scoring requires a regulation duration of at least "
+               f"{minimum_duration:g} minutes. This run can still produce plots.")
+
+    max_frequency_hz = 0.5 / cadence.total_seconds()
+    for frequency in frequencies_hz:
+        if frequency >= max_frequency_hz:
+            raise ValueError(
+                f"Regulation period {(1 / 60) / frequency:g} minutes must be longer than "
+                f"{2 * window_config['t_res']:g} minutes at the simulation time step."
+            )
+
+    signal_override = None
+    if ace_file:
+        signal_override = read_ace_signal(
+            ace_file, output_times, cadence, ace_start=parameters.get("ace_start"),
+            scale=parameters.get("ace_scale", "window"),
+        )
 
     def report_overall(percent, stage):
         print(f"OCHRE_OVERALL|{percent}|{stage}", flush=True)
@@ -325,6 +391,11 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
             regulation_duration_minutes=regulation_duration_minutes,
         )
 
+        for frequency in frequencies_hz:
+            warning = control_period_warning(frequency, regulation_config)
+            if warning:
+                notice(warning)
+
         if home_count is not None:
             for config in (baseline_config, regulation_config):
                 config["NUM_HOMES"] = home_count
@@ -333,39 +404,32 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
             baseline_config["NUM_HOMES"] = initialization_limit
             baseline_config["STOP_AT_MIN_INITIALIZED_HOMES"] = True
 
-        max_frequency_hz = 0.5 / (60 * regulation_config["t_res"])
-        for frequency in frequencies_hz:
-            if frequency >= max_frequency_hz:
-                raise ValueError(
-                    f"Regulation period {(1 / 60) / frequency:g} minutes must be longer than "
-                    f"{2 * regulation_config['t_res']:g} minutes at the simulation time step."
-                )
-
-        signal_override = None
-        if ace_file:
-            start = pd.Timestamp(regulation_config["Start"])
-            cadence = pd.Timedelta(minutes=regulation_config["t_res"])
-            reporting_times = pd.date_range(
-                start + pd.Timedelta(days=1),
-                start + pd.Timedelta(days=regulation_config["Duration"]),
-                freq=cadence, inclusive="left",
-            )
-            output_times = regulation.regulation_window(reporting_times, regulation_config)
-            signal_override = read_ace_signal(
-                ace_file, output_times, cadence, ace_start=parameters.get("ace_start"),
-            )
-
         report_overall(5, "Running baseline simulation")
         baseline_summary, run_id = baseline.main()
         # The calculator models one selected device per successfully simulated home.
         device_count = baseline_summary["homes_simulated"]
         results["output_folder"] = str(Path(baseline_summary["baseline_path"]).parent)
-        if regulation_start_time is not None:
+        if regulation_start_time is not None or selected_device == "ERWH":
             regulation_config["SIZE_CAPACITY_FOR_REGULATION_WINDOW"] = True
             capacity_data = pd.read_csv(baseline_summary["capacity_path"], parse_dates=["Time"])
+            if selected_device == "ERWH":
+                regulation_config["REGULATION_DIRECTION"] = direction
+                signals = [signal_override] if ace_file else (
+                    regulation.load_reg_sig(regulation_config, hz * 60, output_times[0]).loc[output_times]
+                    for hz in frequencies_hz
+                )
+                regulation_config["ERWH_INSTANTANEOUS_KW"] = regulation.dispatch_capacities(
+                    capacity_data, baseline_summary, regulation_config)
+                regulation_config["ERWH_ENERGY_LIMITS_KW"] = regulation.erwh_energy_limits(
+                    regulation_config, capacity_data, signals)
             up_cap, down_cap = regulation.dispatch_capacities(
                 capacity_data, baseline_summary, regulation_config,
             )
+            instantaneous = regulation_config.get("ERWH_INSTANTANEOUS_KW")
+            if instantaneous is not None and instantaneous != (up_cap, down_cap):
+                notice("ERWH storage estimate limits the fleet offer over this window. "
+                       f"DEC {instantaneous[0]:.2f} to {up_cap:.2f} kW, "
+                       f"INC {instantaneous[1]:.2f} to {down_cap:.2f} kW.")
         else:
             up_cap = baseline_summary["up_regulation_capacity_kw"]
             down_cap = baseline_summary["down_regulation_capacity_kw"]
@@ -373,12 +437,13 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
         dispatch_down = down_cap if direction != "load_up" else 0.0
         if direction == "both" and (dispatch_up == 0) != (dispatch_down == 0):
             unavailable = "load increase" if dispatch_up == 0 else "load reduction"
-            print(f"Both selected, but {unavailable} capacity is 0 kW at the configured "
-                  "availability percentile. Only the available direction will be dispatched. "
-                  "Try a different start time or duration for a bidirectional test.", flush=True)
+            notice(f"Both selected, but {unavailable} capacity is 0 kW at the configured "
+                   "availability percentile. Only the available direction will be dispatched. "
+                   "Try a different start time or duration for a bidirectional test.")
         if max(dispatch_up, dispatch_down) == 0:
-            print(f"Baseline found 0 kW of reliable regulation capacity for {direction}. "
-                  "Controlled simulation skipped. Performance score is unavailable.")
+            direction_label = {"load_down": "INC", "load_up": "DEC", "both": "Both"}[direction]
+            notice(f"Baseline found 0 kW of reliable capacity for {direction_label}. "
+                   "Controlled simulation skipped. Try another start time or duration.")
             if selected_device == "HPWH" and max(up_cap, down_cap) == 0:
                 print("Check the HPWH ratings in Excel. Enter compressor and resistance "
                       "power in W and heating capacity in BTU/hr.")
@@ -422,12 +487,15 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
         sweep_results = []
         run_frequencies = [None] if ace_file else frequencies_hz
         for index, frequency_hz in enumerate(run_frequencies):
+            period_minutes = None if frequency_hz is None else (1 / 60) / frequency_hz
             def report_frequency_progress(percent, stage):
-                overall = 45 + int((55 * index + percent - 45) / len(run_frequencies))
                 label = "Recorded ACE" if frequency_hz is None else (
-                    f"{index + 1}/{len(run_frequencies)}, {(1 / 60) / frequency_hz:g} min"
+                    f"Period {index + 1}/{len(run_frequencies)}, {period_minutes:g} min"
                 )
-                report_overall(overall, f"{stage} ({label})")
+                print(
+                    f"OCHRE_PERIOD|{index}|{len(run_frequencies)}|{percent}|{label}|{stage}",
+                    flush=True,
+                )
 
             report_frequency_progress(45, "Running regulation simulation")
             regulation_summary, _ = regulation.main(
@@ -447,21 +515,36 @@ def main(output_folder, parameters, show_plots=False, *, ideal_battery_benchmark
             mode = regulation_summary["regulation_capacity_mode"]
             print(f"Dispatched capacity ({direction}, {mode}): +{dispatch_up:.4f} / -{dispatch_down:.4f} kW")
             perf_score = None
+            diagnostics = {}
             plot_path = None
             if dispatched_capacity > 0:
                 report_frequency_progress(94, "Generating plot")
-                response, plot_path = c5.main(run_dir=results_dir, no_show=not show_plots)
-                if response["Target Delta (kW)"].abs().max() > 1e-9:
-                    report_frequency_progress(96, "Calculating performance score")
-                    score = c4.main(run_dir=results_dir)
-                    perf_score = float(score) if math.isfinite(score) else None
-                else:
-                    print("No nonzero regulation target in the selected window. Performance score is unavailable.")
+                response, plot_path = c5.main(
+                    run_dir=results_dir,
+                    no_show=not show_plots,
+                    period_minutes=period_minutes if len(run_frequencies) > 1 else None,
+                )
+                if can_score:
+                    score_label = "Recorded ACE" if period_minutes is None else f"{period_minutes:g}-minute period"
+                    try:
+                        if response["Target Delta (kW)"].abs().max() <= 1e-9:
+                            raise c4.ScoreUnavailable("The selected window has no nonzero regulation target.")
+                        report_frequency_progress(96, "Calculating performance score")
+                        score = c4.main(run_dir=results_dir, diagnostics=diagnostics)
+                        if not math.isfinite(score):
+                            raise c4.ScoreUnavailable("The scoring calculation returned a nonfinite result.")
+                        perf_score = float(score)
+                    except ValueError as error:
+                        notice(f"{score_label}: Performance score unavailable. {error}")
             else:
-                print("No reliable regulation capacity in either direction. Performance score is unavailable.")
+                notice("No reliable regulation capacity in either direction. Performance score is unavailable.")
 
             run_result = {
                 "frequency_hz": frequency_hz,
+                "period_minutes": period_minutes,
+                "active_tracking_score": diagnostics.get("active_tracking_score"),
+                "active_samples": diagnostics.get("active_samples"),
+                "ace": signal_override.attrs["ace"] if ace_file else None,
                 "run_directory": str(results_dir),
                 "dispatched_capacity": dispatched_capacity,
                 "up_regulation_capacity_kw": up_cap,
