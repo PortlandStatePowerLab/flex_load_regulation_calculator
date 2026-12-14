@@ -21,6 +21,7 @@ An Excel calculator that estimates how much frequency regulation residential dev
 5. Click **Run OCHRE**. Choose a signal as described below, then select an existing folder for the results. The first run creates `.venv` and installs the packages in `requirements.txt`. The monitor shows setup and simulation progress.
 
 ## Choosing a regulation signal
+Choose either **Sine waves** or **Recorded ACE**
 
 **Sine waves.** Before starting the run, enter at least one regulation period on the **Calculator** sheet. The period is the time for one full cycle in minutes. You can enter up to three periods and leave unused entries blank or set them to zero. Choose **No** when asked whether to use recorded ACE.
 
