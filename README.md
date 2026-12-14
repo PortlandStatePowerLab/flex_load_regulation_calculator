@@ -10,7 +10,7 @@ An Excel calculator that estimates how much frequency regulation residential dev
 
 The calculator is in internal beta for Windows desktop Excel. The workbook launcher currently targets **10 successfully initialized homes**, with up to 150 initialization attempts. These runs are useful for testing the workflow. Fleet capacity and tracking depend on the selected homes and simulation window.
 
-Before external distribution, test a clean installation on a separate Windows computer, package a workbook with prior results cleared, and align the PDF guide with the current interface. Page 15 of the guide still mentions microhertz. Enter periods in **minutes** in the current workbook.
+Before external distribution, test a clean installation on a separate Windows computer, package a workbook with prior results cleared. Enter regulation periods in **minutes** as described in the PDF guide.
 
 ## Requirements
 
