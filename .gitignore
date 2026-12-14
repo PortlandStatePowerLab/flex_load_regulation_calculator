@@ -2,3 +2,6 @@
 Combo Regulation All Input Files/
 Code/__pycache__
 ~$ExcelRegulationCalculator-121126.xlsm
+Code/test_c4_scoring.py
+Code/test_erwh.py
+Code/test_regulation_signals.py
