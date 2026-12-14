@@ -6,12 +6,6 @@ An Excel calculator that estimates how much frequency regulation residential dev
 - **Regulation directions** are named from the generation side. INC means reducing consumption or increasing export. DEC means increasing consumption or reducing export. The workbook offers INC only for clothes dryers and EV chargers.
 - **Regulation signals** include sine waves with user-selected periods and recorded Area Control Error (ACE) from a CSV or Excel file.
 
-## Current status
-
-The calculator is in internal beta for Windows desktop Excel. The workbook launcher currently targets **10 successfully initialized homes**, with up to 150 initialization attempts. These runs are useful for testing the workflow. Fleet capacity and tracking depend on the selected homes and simulation window.
-
-Before external distribution, test a clean installation on a separate Windows computer, package a workbook with prior results cleared. Enter regulation periods in **minutes** as described in the PDF guide.
-
 ## Requirements
 
 - Windows with desktop Microsoft Excel and permission to run the workbook's VBA macros.
@@ -21,7 +15,7 @@ Before external distribution, test a clean installation on a separate Windows co
 ## Quick start
 
 1. Clone this repository or choose **Download ZIP** from the **Code** menu on GitHub and extract the ZIP. Keep the extracted folder structure intact, including code, weather, metadata, and building inputs.
-2. Open [ExcelRegulationCalculator-121126.xlsm](ExcelRegulationCalculator-121126.xlsm) in desktop Excel and enable macros if prompted.
+2. Open **NEEA_Flex_Load_Regulation_Calculator.xlsm** in desktop Excel and enable macros if prompted.
 3. On **Calculator**, select a **Type of Flex Load**. Use **Import Flex Load** to load a matching file from [Example Regulation XMLs](Example%20Regulation%20XMLs/), or enter the device values in the workbook. Fill in each input that has a variable name beside it.
 4. Set the regulation direction, season, weekday or weekend, start time, and duration in hours. Use a whole number of minutes and at least 31 minutes to get a performance score. For example, enter 0.6 hours for 36 minutes. Shorter windows can produce plots.
 5. Click **Run OCHRE**. Choose a signal as described below, then select an existing folder for the results. The first run creates `.venv` and installs the packages in `requirements.txt`. The monitor shows setup and simulation progress.
@@ -50,7 +44,7 @@ The calculator writes time series, summaries, and plots to a run folder inside t
 
 | Path | Contents |
 |---|---|
-| [ExcelRegulationCalculator-121126.xlsm](ExcelRegulationCalculator-121126.xlsm) | Excel inputs, VBA controls, calculations, and results |
+| [NEEA_Flex_Load_Regulation_Calculator.xlsm](NEEA_Flex_Load_Regulation_Calculator.xlsm) | Excel inputs, VBA controls, calculations, and results |
 | [Code/main_10home.py](Code/main_10home.py) | Excel launcher targeting 10 successfully initialized homes, with up to 150 attempts |
 | [Code/main.py](Code/main.py) | Excel inputs and results, signal selection, and simulation launch |
 | [Code/F1_Main.py](Code/F1_Main.py) | Baseline and regulation workflow, ACE input, and signal tests |
