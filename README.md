@@ -36,7 +36,7 @@ The **Calculator** sheet shows estimated DEC and INC capacities in **kW per devi
 
 **K39:K41** show the performance scores for the periods in **N39:N41** on the same rows. Skipped or unscored periods stay blank. **N31** shows the highest available performance score. Recorded ACE has no sine-period row. Its score appears in **N31** when available. The workbook shows a plot for each period with a plottable result.
 
-The exported `C4_performance_summary.json` includes an **Active tracking score** when available. It uses samples with an absolute request above 0.000000001 kW and reports one minus the ratio of total absolute tracking error to total absolute requested power, floored at zero. Compare it with the plot and the overall score. The 0.75 threshold used in testing is a project benchmark.
+The exported `C4_performance_summary.json` includes an **Active tracking score** when available. It uses samples with an absolute request above 0.000000001 kW and reports one minus the ratio of total absolute tracking error to total absolute requested power, floored at zero. Compare it with the plot and the overall score.
 
 The calculator writes time series, summaries, and plots to a run folder inside the results folder you selected. The workbook displays the run folder path when results are available. The results folder can be outside the calculator folder. Rerun after changing simulation inputs. Failed or canceled runs can leave the previous results visible.
 
