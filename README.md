@@ -46,14 +46,13 @@ The calculator writes time series, summaries, and plots to a run folder inside t
 | Path | Contents |
 |---|---|
 | [NEEA_Flex_Load_Regulation_Calculator.xlsm](NEEA_Flex_Load_Regulation_Calculator.xlsm) | Excel inputs, VBA controls, calculations, and results |
-| [Code/main_10home.py](Code/main_10home.py) | Excel launcher targeting 10 successfully initialized homes, with up to 150 attempts |
 | [Code/main.py](Code/main.py) | Excel inputs and results, signal selection, and simulation launch |
 | [Code/F1_Main.py](Code/F1_Main.py) | Baseline and regulation workflow, ACE input, and signal tests |
 | [Code/Setup/](Code/Setup/) | Python environment setup and progress monitor |
 | [Example Regulation XMLs/](Example%20Regulation%20XMLs/) | Device files you can import into Excel |
 | [All Portland Input Files/](All%20Portland%20Input%20Files/) | Portland-area building inputs and schedules |
 | [requirements.txt](requirements.txt) | Python dependencies, including OCHRE and xlwings |
-| [HistoricalACE - CAISO/](HistoricalACE%20-%20CAISO/) | CAISO's 2025 ACE, in 1- and 10-minute intervals |
+| [HistoricalACE - CAISO/](HistoricalACE%20-%20CAISO/) | CAISO's 2025 ACE, in 1-minute intervals, including CAISO's ACE README |
 | [Technical_Flex_Load_Calculator_User_Guide_Regulation](Technical_Flex_Load_Calculator_User_Guide_Regulation.pdf) | User guide for the calculator |
 
 ## Troubleshooting
